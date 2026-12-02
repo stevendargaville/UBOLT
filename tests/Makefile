@@ -524,7 +524,7 @@ run_tests_short_serial:
 	@echo "Test 2D decades multigroup with two void patterns, one reference-shifted pmat per pattern"
 	./transportk -problem problems/box_decades4_void.json -matfree_removal -precon_ref_shift -precon_ref_k 1 -ksp_max_it 68
 	@echo "Test 2D unstructured decades multigroup with two void patterns, reference-shifted pmat (default k, exact)"
-	./transportk -problem problems/plex_decades4_void.json -matfree_removal -precon_ref_shift -check_ref_shift -ksp_max_it 31
+	./transportk -problem problems/plex_decades4_void.json -matfree_removal -precon_ref_shift -check_ref_shift -ksp_max_it 32
 	@echo "Test 2D unstructured decades multigroup with two void patterns, reference-shifted pmat with DSA"
 	./transportk -problem problems/plex_decades4_void.json -matfree_removal -precon_ref_shift -precon_dsa -ksp_max_it 7
 #
@@ -1094,7 +1094,7 @@ run_tests_short_parallel:
 	@echo "Test 2D decades multigroup with two void patterns, reference-shifted pmat (default k, exact) in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/box_decades4_void.json -matfree_removal -precon_ref_shift -check_ref_shift -ksp_max_it 35
 	@echo "Test 2D unstructured decades multigroup with two void patterns, reference-shifted pmat (default k, exact) in parallel"
-	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_decades4_void.json -matfree_removal -precon_ref_shift -check_ref_shift -ksp_max_it 31
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_decades4_void.json -matfree_removal -precon_ref_shift -check_ref_shift -ksp_max_it 32
 #
 # Painted regions in parallel. The identity runs at -n 4: painting maps cell
 # centres through the patch-lexicographic local ordering, and the 2D processor

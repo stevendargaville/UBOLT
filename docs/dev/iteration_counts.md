@@ -241,7 +241,7 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `plex_cube_diffusive` | `-precon_dsa` | 5 | 5 | - | short |  |
 | `plex_decades4` | `-matfree_removal -precon_ref_shift` | 52 | 52 | - | short |  |
 | `plex_decades4` | `-matfree_removal -precon_ref_shift -precon_ref_k 4` | 30 | 30 | - | short |  |
-| `plex_decades4_void` | `-matfree_removal -precon_ref_shift -check_ref_shift` | 31 | 31 | - | short |  |
+| `plex_decades4_void` | `-matfree_removal -precon_ref_shift -check_ref_shift` | 32 | 32 | - | short | np=1 and np=2: local opt 31, the 64-bit CI image 32 |
 | `plex_decades4_void` | `-matfree_removal -precon_ref_shift -precon_dsa` | 7 | - | - | short |  |
 | `plex_square_msh` |  | 4 | 4 | - | short |  |
 | `plex_tet_12_absorber_dirichlet_cell` | `-ksp_rtol 1e-12` | 7 | - | - | short (needs tetmesher) |  |
