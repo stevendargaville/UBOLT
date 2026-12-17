@@ -265,7 +265,7 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `plex_box_50_reflect_lb_dg1` |  | 6 | 6 | - | short |  |
 | `plex_box_50_st2_dg1` |  | 7 | 7 | - | check/short |  |
 | `plex_box_50_st2_dg1` | `-check_matfree` | 7 | - | - | short |  |
-| `plex_box_50_st2_dg1` | `-matfree_removal` | 9 | 8 | - | short |  |
+| `plex_box_50_st2_dg1` | `-matfree_removal` | 9 | 9 | - | short | np=2: local opt 8, the debug CI image 9 |
 | `plex_box_50_st2_dg1` | `-precon_stream` | 9 | - | - | short |  |
 | `plex_box_50_st2_dg1` | `-ubolt_coo_two_call` | 7 | - | - | short |  |
 | `plex_box_diffusive_dg1` |  | 34 | - | - | short |  |

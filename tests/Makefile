@@ -1250,7 +1250,7 @@ endif
 	@echo "Test 2D unstructured quad box at DG1 in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_50_st2_dg1.json -ksp_max_it 7
 	@echo "Test 2D unstructured quad box at DG1, matrix-free removal in parallel"
-	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_50_st2_dg1.json -matfree_removal -ksp_max_it 8
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_50_st2_dg1.json -matfree_removal -ksp_max_it 9
 	@echo "Test 2D unstructured quad box at DG1, reflective left + bottom faces in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_50_reflect_lb_dg1.json -ksp_max_it 6
 ifeq ($(PETSC_HAVE_TRIANGLE),1)
