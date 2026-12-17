@@ -499,6 +499,29 @@ the void - it is a conductor, not a hole), and a residual on the cells left of
 the void corrected on the cells right of it (~1/3 of the peak), where the mask
 gives zero (to 1e-12: the inner GAMG's aggregates can straddle the void).
 
+## Curved cells and the Q1 basis
+`tests/verify_curvedk`, serially in `run_check` and at `-n 2` and `-n 4` in
+`run_tests_short_parallel` (measured values: 16 Dec 2026, opt arch).
+
+1. **Exact geometry** on the annulus and the disc-in-a-square mesh at 0 to 3 refinements:
+   cell areas summing to the true areas (<= 1.3e-14, tol 1e-12), boundary points on their
+   circle, every cell's normals closing, and Cell Sets / Face Sets inherited by every
+   refined cell and boundary face.
+2. **The affine backend again**: on a box with reflective faces the quadrature geometry
+   gives `StreamingTermDG1`'s matrix and inflow rhs (1e-15 relative).
+3. **`(V A)^T = P (V A) P`** with two-way faces present (a check that there are some), and
+   `add_diagonal` against the matrix bitwise.
+4. **Exactness through a solve**: a constant on every basis, a linear field on P1 (linear
+   in x on curved cells too), and the constant through the library's own rhs with scatter.
+5. **Order** on the annulus, L2 over space and angle on 128 -> 512 cells: Q1 1.93, P1 1.96
+   (min 1.8), DG0 0.95 (min 0.8).
+6. **Optically thick quads**, pure scatter against diffusion: 8x8 box at 125 mean free
+   paths a cell, P1 0.51 and Q1 0.020; the two-cell annulus at 500, P1 0.46 and Q1 0.26
+   (the coarse mesh's own error). Both sides are pinned, so a P1 that stopped locking would
+   be noticed too.
+7. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
+   streaming term on this geometry.
+
 ## CG-SUPG verification
 The CG-SUPG backend (`UnstructuredCG` + `terms_cg.hpp`, Phase 6b) is checked by
 `tests/verify_cgk`, serially in `run_check` and at `-n 2` and `-n 4` in

@@ -142,6 +142,8 @@ PetscErrorCode StreamingTermDG0::create(const PhaseSpace &ps, const Unstructured
 
    PetscCall(ps.check_decomposed());
 
+   PetscCheck(!disc.uses_quadrature(), PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "this backend has quadrature " \
+      "geometry (circles or the Q1 basis) - use StreamingTermDGQuadrature");
    PetscCheck(disc.order() == 0, PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "StreamingTermDG0 needs the " \
       "backend at order 0, it was built at order %" PetscInt_FMT " - use StreamingTermDG1", disc.order());
    PetscCheck((PetscInt)disc.inv_volume_d().extent(0) == ps.local_cells, PETSC_COMM_SELF, \
@@ -279,6 +281,8 @@ PetscErrorCode StreamingTermDG1::create(const PhaseSpace &ps, const Unstructured
 
    PetscCall(ps.check_decomposed());
 
+   PetscCheck(!disc.uses_quadrature(), PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "this backend has quadrature " \
+      "geometry (circles or the Q1 basis) - use StreamingTermDGQuadrature");
    PetscCheck(disc.order() == 1, PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "StreamingTermDG1 needs the " \
       "backend at order 1, it was built at order %" PetscInt_FMT " - use StreamingTermDG0", disc.order());
    PetscCheck(ps.n_basis == disc.n_basis(), PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "the phase space has %" \
@@ -411,6 +415,149 @@ PetscErrorCode StreamingTermDG1::add_diagonal(Vec d) const
          const PetscInt node = r / n_angles;
          d_d(r) += DG1OutflowDiagonal(omega_d, face_nA_d, cell_face_offset_d, face_own_d, nb, node / nb, \
             node % nb, r % n_angles);
+      });
+
+   PetscCall(VecRestoreKokkosView(d, &d_d));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// StreamingTermDGQuadrature
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+PetscErrorCode StreamingTermDGQuadrature::create(const PhaseSpace &ps, const UnstructuredDG &disc)
+{
+   PetscFunctionBeginUser;
+
+   PetscCall(ps.check_decomposed());
+
+   PetscCheck(disc.uses_quadrature(), PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "this backend has affine geometry - use " \
+      "StreamingTermDG0 or StreamingTermDG1");
+   PetscCheck(ps.n_basis == disc.n_basis() && \
+      (PetscInt)disc.volume_grad_d().extent(0) == ps.local_cells * ps.n_basis * ps.n_basis * 3 && \
+      (PetscInt)disc.omega_d().extent(0) == 3 * ps.n_angles, PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "the phase space " \
+      "is not the one the discretisation was created with");
+
+   n_angles_ = ps.n_angles;
+   n_basis_ = ps.n_basis;
+   n_quad_ = disc.n_face_quad();
+   local_rows_ = ps.local_rows();
+   omega_d_ = disc.omega_d();
+   cell_face_offset_d_ = disc.cell_face_offset_d();
+   face_quad_n_d_ = disc.face_quad_n_d();
+   face_quad_own_d_ = disc.face_quad_own_d();
+   face_quad_up_d_ = disc.face_quad_up_d();
+   volume_grad_d_ = disc.volume_grad_d();
+   pattern_ = disc.coo_pattern();
+   boundary_ = disc.boundary_info();
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// A row's diagonal: the outflow points' phi_i^2 and, unlike P1 on affine cells,
+// a volume part. assemble_add and add_diagonal BOTH add exactly this value -
+// see DG0OutflowDiagonal for why it is one function
+KOKKOS_INLINE_FUNCTION PetscScalar DGQuadratureDiagonal(const PetscScalarKokkosView &omega_d, \
+   const PetscScalarKokkosView &face_quad_n_d, const PetscIntKokkosView &cell_face_offset_d, \
+   const PetscScalarKokkosView &face_quad_own_d, const PetscScalarKokkosView &volume_grad_d, PetscInt nb, PetscInt nq, \
+   PetscInt c, PetscInt i, PetscInt a)
+{
+   PetscScalar diag = 0.0;
+   for (PetscInt kq = cell_face_offset_d(c) * nq; kq < cell_face_offset_d(c + 1) * nq; kq++) {
+      const PetscScalar s = DG0FaceFlux(omega_d, face_quad_n_d, a, kq);
+      if (PetscRealPart(s) > 0.0) diag += s * face_quad_own_d(kq * nb + i) * face_quad_own_d(kq * nb + i);
+   }
+   return diag - DG0FaceFlux(omega_d, volume_grad_d, a, (c * nb + i) * nb + i);
+}
+
+// Add the face and volume terms into the shared COO values
+// This happens entirely on the device
+PetscErrorCode StreamingTermDGQuadrature::assemble_add(const PetscScalarKokkosView &coo_v_d) const
+{
+   const PetscInt n_angles = n_angles_;
+   const PetscInt nb = n_basis_;
+   const PetscInt nq = n_quad_;
+   const PetscScalarKokkosView omega_d = omega_d_;
+   const PetscIntKokkosView cell_face_offset_d = cell_face_offset_d_;
+   const PetscScalarKokkosView face_quad_n_d = face_quad_n_d_;
+   const PetscScalarKokkosView face_quad_own_d = face_quad_own_d_;
+   const PetscScalarKokkosView face_quad_up_d = face_quad_up_d_;
+   const PetscScalarKokkosView volume_grad_d = volume_grad_d_;
+   const PetscIntKokkosView row_slot_offset_d = pattern_.row_slot_offset_d;
+   const PetscIntKokkosView is_bc_row_d = boundary_.is_bc_row_d;
+
+   PetscFunctionBeginUser;
+
+   Kokkos::parallel_for(
+      Kokkos::RangePolicy<>(PetscGetKokkosExecutionSpace(), 0, local_rows_), KOKKOS_LAMBDA(PetscInt r) {
+
+         if (is_bc_row_d(r)) return;
+
+         const PetscInt node = r / n_angles;
+         const PetscInt a = r % n_angles;
+         const PetscInt c = node / nb;
+         const PetscInt i = node % nb;
+         const PetscInt first = row_slot_offset_d(r);
+         const PetscInt k0 = cell_face_offset_d(c);
+         const PetscInt own = first + (cell_face_offset_d(c + 1) - k0) * nb;
+
+         // Point by point: out of the cell onto its own basis (the diagonal
+         // gets its one shared value below), into it onto the face's slots -
+         // nulled where the backend found no inflow, or a vacuum face
+         for (PetscInt k = k0; k < cell_face_offset_d(c + 1); k++) {
+            for (PetscInt kq = k * nq; kq < (k + 1) * nq; kq++) {
+               const PetscScalar s = DG0FaceFlux(omega_d, face_quad_n_d, a, kq) * face_quad_own_d(kq * nb + i);
+               if (PetscRealPart(DG0FaceFlux(omega_d, face_quad_n_d, a, kq)) > 0.0) {
+                  for (PetscInt j = 0; j < nb; j++) {
+                     if (j != i) coo_v_d(own + j) += s * face_quad_own_d(kq * nb + j);
+                  }
+               } else {
+                  for (PetscInt j = 0; j < nb; j++) coo_v_d(first + (k - k0) * nb + j) += s * face_quad_up_d(kq * nb + j);
+               }
+            }
+         }
+         for (PetscInt j = 0; j < nb; j++) {
+            if (j != i) coo_v_d(own + j) -= DG0FaceFlux(omega_d, volume_grad_d, a, (c * nb + i) * nb + j);
+         }
+         coo_v_d(own + i) += DGQuadratureDiagonal(omega_d, face_quad_n_d, cell_face_offset_d, face_quad_own_d, \
+            volume_grad_d, nb, nq, c, i, a);
+      });
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The diagonal this term writes above - the same DGQuadratureDiagonal value
+// This happens entirely on the device
+PetscErrorCode StreamingTermDGQuadrature::add_diagonal(Vec d) const
+{
+   const PetscInt n_angles = n_angles_;
+   const PetscInt nb = n_basis_;
+   const PetscInt nq = n_quad_;
+   const PetscScalarKokkosView omega_d = omega_d_;
+   const PetscIntKokkosView cell_face_offset_d = cell_face_offset_d_;
+   const PetscScalarKokkosView face_quad_n_d = face_quad_n_d_;
+   const PetscScalarKokkosView face_quad_own_d = face_quad_own_d_;
+   const PetscScalarKokkosView volume_grad_d = volume_grad_d_;
+   const PetscIntKokkosView is_bc_row_d = boundary_.is_bc_row_d;
+
+   PetscFunctionBeginUser;
+
+   PetscScalarKokkosView d_d;
+   PetscCall(VecGetKokkosView(d, &d_d));
+
+   Kokkos::parallel_for(
+      Kokkos::RangePolicy<>(PetscGetKokkosExecutionSpace(), 0, local_rows_), KOKKOS_LAMBDA(PetscInt r) {
+
+         if (is_bc_row_d(r)) return;
+
+         const PetscInt node = r / n_angles;
+         d_d(r) += DGQuadratureDiagonal(omega_d, face_quad_n_d, cell_face_offset_d, face_quad_own_d, volume_grad_d, nb, \
+            nq, node / nb, node % nb, r % n_angles);
       });
 
    PetscCall(VecRestoreKokkosView(d, &d_d));

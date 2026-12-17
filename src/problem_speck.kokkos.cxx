@@ -447,7 +447,7 @@ PetscErrorCode ProblemSpec::create(MPI_Comm comm, const char *problem_path)
    if (!unstructured) {
       // Name the missing "type" rather than calling the key a typo - these
       // are real keys, just not for this backend
-      for (const char *k : {"file", "simplex", "order", "discretisation", "supg_zeta"}) {
+      for (const char *k : {"file", "simplex", "order", "discretisation", "supg_zeta", "basis", "refine", "circles"}) {
          PetscCheck(!mesh_j.contains(k), PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, \
             "%s: mesh \"%s\" is for an unstructured mesh only - add \"type\": \"unstructured\" " \
             "to \"mesh\"", problem_path, k);
@@ -456,7 +456,8 @@ PetscErrorCode ProblemSpec::create(MPI_Comm comm, const char *problem_path)
    }
    else {
       PetscCall(JsonCheckKeys(mesh_j, "\"mesh\"", problem_path, \
-         {"type", "n_cells", "lengths", "simplex", "file", "order", "discretisation", "supg_zeta"}));
+         {"type", "n_cells", "lengths", "simplex", "file", "order", "discretisation", "supg_zeta", "basis", \
+         "refine", "circles"}));
       PetscCheck(dimension >= 2, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, \
          "%s: an unstructured mesh must have dimension 2 or 3, was given %" PetscInt_FMT \
          " - the 1D backend is the structured slab, drop \"type\": \"unstructured\"", \
@@ -486,6 +487,50 @@ PetscErrorCode ProblemSpec::create(MPI_Comm comm, const char *problem_path)
       order = (PetscInt)o.get<std::int64_t>();
       PetscCheck(!cg_supg || order == 1, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, \
          "%s: a \"cg_supg\" mesh is linear (P1/Q1) - \"order\" can only be 1 there, or left out", problem_path);
+   }
+
+   // The DG backend's own keys: the order 1 basis, uniform refinement and the
+   // circles the mesh's edges are really arcs of
+   for (const char *k : {"basis", "refine", "circles"}) {
+      PetscCheck(!cg_supg || !mesh_j.contains(k), PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, \
+         "%s: mesh \"%s\" is for the \"dg\" discretisation only", problem_path, k);
+   }
+   if (unstructured && mesh_j.contains("basis")) {
+      const json &t = mesh_j.at("basis");
+      PetscCheck(t.is_string() && (t.get<std::string>() == "p1" || t.get<std::string>() == "q1"), PETSC_COMM_SELF, \
+         PETSC_ERR_ARG_WRONG, "%s: mesh \"basis\" must be \"p1\" (the default) or \"q1\"", problem_path);
+      PetscCheck(order == 1, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, \
+         "%s: mesh \"basis\" picks the linear basis - it needs \"order\": 1", problem_path);
+      if (t.get<std::string>() == "q1") {
+         PetscCheck(dimension == 2, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "%s: mesh \"basis\": \"q1\" is 2D only", \
+            problem_path);
+         basis = DGBasis::Q;
+      }
+   }
+   if (unstructured && mesh_j.contains("refine")) {
+      const json &o = mesh_j.at("refine");
+      PetscCheck(o.is_number_integer() && o.get<std::int64_t>() >= 0 && o.get<std::int64_t>() <= 20, PETSC_COMM_SELF, \
+         PETSC_ERR_ARG_WRONG, "%s: mesh \"refine\" must be an integer from 0 to 20", problem_path);
+      mesh.refine = (PetscInt)o.get<std::int64_t>();
+   }
+   if (unstructured && mesh_j.contains("circles")) {
+      PetscCheck(dimension == 2, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "%s: mesh \"circles\" are 2D only", \
+         problem_path);
+      PetscCheck(mesh_j.at("circles").is_array(), PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, \
+         "%s: mesh \"circles\" must be an array of {\"centre\": [x, y], \"radius\": r}", problem_path);
+      for (const json &o : mesh_j.at("circles")) {
+         MeshCircle circle;
+         PetscCheck(o.is_object() && o.contains("centre") && o.contains("radius") && o.at("radius").is_number(), \
+            PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "%s: each of mesh \"circles\" must be " \
+            "{\"centre\": [x, y], \"radius\": r}", problem_path);
+         PetscCall(JsonCheckKeys(o, "mesh \"circles\"", problem_path, {"centre", "radius"}));
+         PetscCall(JsonGetRealArray(o.at("centre"), "centre", problem_path, 2, vals));
+         for (PetscInt d = 0; d < 2; d++) circle.centre[d] = PetscRealPart(vals[d]);
+         circle.radius = (PetscReal)o.at("radius").get<double>();
+         PetscCheck(circle.radius > 0.0, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, \
+            "%s: a circle's radius must be positive", problem_path);
+         mesh.circles.push_back(circle);
+      }
    }
 
    // The SUPG thin-cell parameter: tau = min(1 / sigma_t, h / zeta). It

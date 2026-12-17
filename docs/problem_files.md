@@ -40,6 +40,9 @@ ignored everywhere (JSON has no comments), holding provenance prose.
 | `mesh.n_cells` | int[dimension] | yes, except with `mesh.file` | `[nx]`, `[nx, ny]` or `[nx, ny, nz]`, all positive. On an unstructured mesh, the cells per axis of the box PETSc builds |
 | `mesh.lengths` | number[dimension] | yes, except with `mesh.file` | `[lx]`, `[lx, ly]` or `[lx, ly, lz]`, all positive; the box runs from the origin |
 | `mesh.order` | int, 0 or 1 | no, default 0; unstructured only | the DG order: 0 is DG0 (one flux per cell and ordinate), 1 is linear DG (dimension + 1 per cell) - see "Linear DG" below. A `"cg_supg"` mesh is linear (P1/Q1): 1 or left out |
+| `mesh.basis` | `"p1"` or `"q1"` | no, default `"p1"`; `"order": 1` only | the linear DG basis: `"p1"` is 1, x, y (, z) on any cell shape, `"q1"` the bilinear one on 2D quads (4 per cell) - see "The Q1 basis" below |
+| `mesh.refine` | int, 0 to 20 | no, default 0; `"dg"` only | uniform refinements of the box or file mesh, each splitting a 2D cell in 4 and a 3D one in 8. "Cell Sets" and "Face Sets" are inherited |
+| `mesh.circles` | array of `{"centre": [x, y], "radius": r}` | no; `"dg"`, 2D quads only | the circles some of the mesh's edges really are arcs of - see "Exact circles" below |
 | `mesh.discretisation` | `"dg"` or `"cg_supg"` | no, default `"dg"`; unstructured only | upwind DG (the order above), or continuous Galerkin with consistent SUPG, one flux per VERTEX and ordinate - see "Continuous Galerkin (SUPG)" below |
 | `mesh.supg_zeta` | number, positive | no, default 0.5; `"cg_supg"` only | the thin-cell SUPG parameter: tau = min(1 / Sigma_t, h / zeta). It changes the solution, so it is the problem's; `-supg_zeta` overrides it for sweeps |
 | `mesh.simplex` | bool | no, default `false`; unstructured box only | triangles (2D) / tetrahedra (3D) instead of quads / hexes |
@@ -333,6 +336,43 @@ What differs from DG0:
   centroid. A multigroup file writes them per group like the rest.
 - the mesh's faces must be planar (every box, simplex and Gmsh mesh here is);
   a cell whose faces are not is an error when the backend builds the basis.
+
+#### The Q1 basis
+
+`"basis": "q1"` adds the bilinear function to linear DG on 2D quads: 4 unknowns
+per cell and ordinate instead of 3. Use it when quads are optically THICK and
+highly scattering. A P1 function has three free values against a quad's four
+corners, so as cells get thicker its solution locks: on an 8x8 pure-scattering
+box the error against diffusion is 51% for P1 and 2% for Q1 at 125 mean free
+paths a cell (`verify_curvedk` check 6). On thin cells the two are about as
+accurate as each other. It is 2D only, ghost-flux only, and `-precon_dsa` is an
+error with it, so a thick problem pays in iterations for now.
+
+#### Exact circles
+
+`"circles"` makes the cells next to a circle exactly curved - not a polygon, and
+not a polynomial fit. The mesh file stays straight-sided: every edge of the
+UNREFINED mesh with both ends on a listed circle (to 1e-8 of the radius) is taken
+to be the arc between them, and `"refine"` subdivides the curved cells, every
+level describing the same circle. So the file only has to be fine enough to put
+its vertices on the circles:
+```
+"mesh": {"type": "unstructured", "file": "../meshes/annulus_quad.msh", "refine": 3, "order": 1, "basis": "q1",
+         "circles": [{"centre": [0, 0], "radius": 1}, {"centre": [0, 0], "radius": 2}]}
+```
+- 2D quads only, with any DG order or basis, ghost-flux only. `-precon_dsa` is an
+  error.
+- An edge that crosses the inside of a circle between two points on it would be
+  bent too: keep such chords out of the coarse mesh (put a smaller square inside a
+  disc, as `tests/meshes/disc_in_square_quad.msh` does).
+- One edge spans at most about 170 degrees, and a cell the arc folds over is an
+  error: refine the coarse mesh there.
+- A circle that no edge lies on is an error. A reflective face must still be
+  straight and axis-aligned.
+- Painting is by the true cell centroid; `"cell_sets"` is the sure way to fill a disc.
+- The `.vtu` draws straight-sided cells through the true vertices.
+
+`tests/meshes/make_curved_meshes.py` writes the two coarse meshes the tests use.
 
 #### Continuous Galerkin (SUPG)
 

@@ -1,0 +1,659 @@
+// Verification for UnstructuredDG's quadrature geometry: exactly curved cells
+// (PlexMeshSpec::circles) and the Q1 basis, with StreamingTermDGQuadrature
+//
+// Every check fails the process, and every one runs serially and in parallel:
+//
+//  1. Exact geometry: on the annulus and the disc-in-a-square mesh, at every
+//     refinement, the cell areas sum to the true areas (the disc's own through
+//     its "Cell Sets" label), every boundary face point is on its circle, and
+//     every cell's outward normals close
+//  2. The affine backend's P1 operator again: on a box, the quadrature
+//     geometry gives StreamingTermDG1's matrix and inflow rhs to rounding,
+//     reflective faces included
+//  3. (V A)^T = P (V A) P on curved cells, both bases and DG0, with faces
+//     whose two cells feed each other in the matrix (and some are there)
+//  4. Exactness through a solve: a constant (every basis) and a linear field
+//     (P1, whose functions are linear in x on a curved cell too), with the
+//     inflow and source a general function's. The constant also through the
+//     library's own rhs
+//  5. Order: a smooth solution on the annulus converges at second order in L2
+//     with either linear basis, and first order at DG0
+//  6. Optically thick quads: a pure scatterer with cells hundreds of mean free
+//     paths across, against the diffusion solution, on a box and the annulus.
+//     Q1 has the limit (its error is the mesh's), P1 does not (its solution
+//     collapses towards zero as sigma grows), and the check pins both
+//  7. Error paths: circles no edge lies on, the Q basis on triangles, a
+//     reflective arc, and the affine streaming term on quadrature geometry
+//
+// Run from tests/ (the meshes are read from meshes/):
+// make build_tests && ./verify_curvedk
+
+#include "ubolt/ubolt.hpp"
+#include "petsc_kokkos.hpp"
+#include <petscksp.h>
+#include <petscdmplex.h>
+#include "pflare.h"
+#include <functional>
+#include <vector>
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+enum class MeshKind { ANNULUS, DISC, BOX };
+
+static PlexMeshSpec MakeMesh(MeshKind kind, PetscInt refine)
+{
+   PlexMeshSpec mesh;
+   mesh.dimension = 2;
+   mesh.refine = refine;
+   if (kind == MeshKind::ANNULUS) {
+      mesh.file = "meshes/annulus_quad.msh";
+      mesh.circles.resize(2);
+      mesh.circles[0].radius = 1.0;
+      mesh.circles[1].radius = 2.0;
+   } else if (kind == MeshKind::DISC) {
+      mesh.file = "meshes/disc_in_square_quad.msh";
+      mesh.circles.resize(1);
+      mesh.circles[0].centre[0] = mesh.circles[0].centre[1] = 1.0;
+      mesh.circles[0].radius = 0.5;
+   } else {
+      mesh.n_cells[0] = 5;
+      mesh.n_cells[1] = 4;
+      mesh.lengths[0] = 1.0;
+      mesh.lengths[1] = 1.3;
+   }
+   return mesh;
+}
+
+static const char *BasisName(PetscInt order, DGBasis basis)
+{
+   return order == 0 ? "DG0" : (basis == DGBasis::Q ? "Q1" : "P1");
+}
+
+static PetscErrorCode Report(PetscBool pass, PetscBool *ok, const char *text, PetscReal value, PetscReal tol)
+{
+   PetscFunctionBeginUser;
+   if (!pass) *ok = PETSC_FALSE;
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "  %s: %.3e (tol %.1e)%s\n", text, (double)value, (double)tol, \
+      pass ? "" : " FAILED"));
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// The backend, its streaming term and a removal + scatter of one material
+struct Problem {
+   SNQuadrature2D quad;
+   PhaseSpace ps;
+   UnstructuredDG disc;
+   StreamingTermDGQuadrature streaming;
+   StreamingTermDG1 streaming_affine;
+   GroupXSections xs;
+   RemovalTerm removal;
+   ScatteringTerm scattering;
+   TransportOperator op;
+   MaterialSpec mats;
+   PetscIntKokkosView mat_id_d;
+
+   PetscErrorCode create(const PlexMeshSpec &mesh, const BCSpec &bcs, PetscInt sn_order, PetscInt order, DGBasis basis, \
+      PetscScalar sigma_t, PetscScalar sigma_s, PetscScalar source, PetscBool force = PETSC_FALSE)
+   {
+      PetscFunctionBeginUser;
+      PetscCall(quad.create(sn_order));
+      PetscCall(disc.create_mesh(PETSC_COMM_WORLD, mesh));
+      PetscCall(ps.create(PETSC_COMM_WORLD, disc.n_global_cells(), quad.n_angles()));
+      if (force) disc.force_quadrature();
+      PetscCall(disc.create(ps, quad, bcs, order, basis));
+      PetscCall(mats.create(1, 1));
+      PetscCall(mats.set_sigma_t(0, 0, sigma_t));
+      PetscCall(mats.set_sigma_s(0, 0, 0, sigma_s));
+      PetscCall(mats.set_source(0, 0, source));
+      mat_id_d = PetscIntKokkosView("mat_id_d", ps.local_cells);
+      PetscCall(xs.create(ps));
+      PetscCall(xs.set_from_materials(mats, mat_id_d));
+      PetscCall(removal.create(ps, disc, xs.sigma_t(0)));
+      PetscCall(scattering.create(ps, disc, quad, xs.sigma_s(0, 0)));
+      PetscCall(op.create(disc));
+      if (disc.uses_quadrature()) {
+         PetscCall(streaming.create(ps, disc));
+         PetscCall(op.add_term(&streaming));
+      } else {
+         PetscCall(streaming_affine.create(ps, disc));
+         PetscCall(op.add_term(&streaming_affine));
+      }
+      PetscCall(op.add_term(&removal));
+      PetscCall(op.add_term(&scattering));
+      PetscCall(op.assemble());
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   PetscErrorCode library_rhs(Vec b)
+   {
+      PetscFunctionBeginUser;
+      PetscCall(VecSet(b, 0.0));
+      PetscCall(UboltFillInflow(disc.boundary_info(), b));
+      PetscCall(UboltFillSource(ps, disc.boundary_info(), quad, mats, mat_id_d, 0, b));
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   PetscErrorCode solve(Vec b, Vec x, PetscReal rtol, PetscBool *ok, PetscInt *its = nullptr)
+   {
+      TransportSolver solver;
+      PetscFunctionBeginUser;
+      PetscCall(solver.create(PETSC_COMM_WORLD, op, op.assembled_mat()));
+      PetscCall(KSPSetTolerances(solver.ksp(), rtol, 1e-50, PETSC_CURRENT, 3000));
+      PetscCall(KSPGMRESSetRestart(solver.ksp(), 200));
+      PetscCall(VecZeroEntries(x));
+      PetscCall(solver.solve(b, x));
+      if (solver.converged_reason() <= 0) {
+         *ok = PETSC_FALSE;
+         PetscCall(PetscPrintf(PETSC_COMM_WORLD, "  a solve did not converge FAILED\n"));
+      }
+      if (its) PetscCall(KSPGetIterationNumber(solver.ksp(), its));
+      PetscCall(solver.destroy());
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   PetscErrorCode destroy()
+   {
+      PetscFunctionBeginUser;
+      PetscCall(op.destroy());
+      PetscCall(disc.destroy());
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+};
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Check 1
+static PetscErrorCode CheckGeometry(MeshKind kind, PetscInt refine, DGBasis basis, PetscBool *ok)
+{
+   Problem p;
+   const PlexMeshSpec mesh = MakeMesh(kind, refine);
+   PetscReal area[2] = {0.0, 0.0}, off = 0.0, open = 0.0;
+   DMLabel cell_sets = NULL;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(p.create(mesh, BCSpec(), 2, 1, basis, 1.0, 0.0, 0.0));
+   PetscCall(DMGetLabel(p.disc.dm(), "Cell Sets", &cell_sets));
+   const PetscInt nq = p.disc.n_face_quad();
+   for (PetscInt c = 0; c < p.ps.local_cells; c++) {
+      PetscInt set = -1;
+      PetscCall(DMLabelGetValue(cell_sets, p.disc.cell_point_host()[c], &set));
+      PetscCheck(set == 1 || set == 2, PETSC_COMM_SELF, PETSC_ERR_PLIB, "a refined cell lost its Cell Sets value");
+      area[set - 1] += p.disc.volume_host()[c];
+      PetscReal sum[2] = {0.0, 0.0}, size = 0.0;
+      for (PetscInt k = p.disc.cell_face_offset_host()[c]; k < p.disc.cell_face_offset_host()[c + 1]; k++) {
+         const PetscInt label = p.disc.face_label_host()[k];
+         const PetscBool boundary = (PetscBool)(p.disc.face_neighbour_row_host()[k] < 0);
+         PetscCheck(!boundary || label > 0, PETSC_COMM_SELF, PETSC_ERR_PLIB, "a refined face lost its Face Sets value");
+         for (PetscInt q = k * nq; q < (k + 1) * nq; q++) {
+            for (PetscInt d = 0; d < 2; d++) {
+               sum[d] += PetscRealPart(p.disc.face_quad_n_host()[3 * q + d]);
+               size += PetscAbsScalar(p.disc.face_quad_n_host()[3 * q + d]);
+            }
+            if (!boundary || kind != MeshKind::ANNULUS) continue;
+            const PetscReal *x = &p.disc.face_quad_x_host()[2 * q];
+            off = PetscMax(off, PetscAbsReal(PetscSqrtReal(x[0] * x[0] + x[1] * x[1]) - (label == 1 ? 1.0 : 2.0)));
+         }
+      }
+      open = PetscMax(open, (PetscAbsReal(sum[0]) + PetscAbsReal(sum[1])) / size);
+   }
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, area, 2, MPIU_REAL, MPIU_SUM, PETSC_COMM_WORLD));
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &off, 1, MPIU_REAL, MPIU_MAX, PETSC_COMM_WORLD));
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &open, 1, MPIU_REAL, MPIU_MAX, PETSC_COMM_WORLD));
+
+   const PetscReal exact[2] = {kind == MeshKind::ANNULUS ? 3.0 * PETSC_PI : 0.25 * PETSC_PI, \
+      kind == MeshKind::ANNULUS ? 0.0 : 4.0 - 0.25 * PETSC_PI};
+   const PetscReal err = PetscMax(PetscAbsReal(area[0] - exact[0]), PetscAbsReal(area[1] - exact[1]));
+   const PetscReal tol = 1e-12;
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Geometry, %s, %" PetscInt_FMT " cells, %s\n", \
+      kind == MeshKind::ANNULUS ? "annulus" : "disc in square", p.disc.n_global_cells(), BasisName(1, basis)));
+   PetscCall(Report((PetscBool)(err <= tol), ok, "area error", err, tol));
+   PetscCall(Report((PetscBool)(off <= 1e-13), ok, "boundary points off their circle", off, 1e-13));
+   PetscCall(Report((PetscBool)(open <= 1e-12), ok, "cells whose normals do not close", open, 1e-12));
+   PetscCall(p.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Check 2
+static PetscErrorCode CheckAgainstAffine(PetscBool *ok)
+{
+   Problem p[2];
+   BCSpec bcs;
+   Mat A[2];
+   Vec b[2];
+   PetscReal norm = 0.0, diff = 0.0, rhs_norm = 0.0, rhs_diff = 0.0;
+
+   PetscFunctionBeginUser;
+
+   bcs.set(StructuredFD2D::FACE_LEFT, BCType::REFLECT);
+   bcs.set(StructuredFD2D::FACE_TOP, BCType::REFLECT);
+   bcs.set_inflow(StructuredFD2D::FACE_RIGHT, 1.7);
+   bcs.set_inflow(StructuredFD2D::FACE_BOTTOM, 0.4);
+   for (PetscInt v = 0; v < 2; v++) {
+      PetscCall(p[v].create(MakeMesh(MeshKind::BOX, 0), bcs, 4, 1, DGBasis::P, 1.5, 0.0, 1.0, (PetscBool)(v == 1)));
+      PetscCall(MatConvert(p[v].op.assembled_mat(), MATAIJ, MAT_INITIAL_MATRIX, &A[v]));
+      PetscCall(MatCreateVecs(p[v].op.assembled_mat(), NULL, &b[v]));
+      PetscCall(p[v].library_rhs(b[v]));
+   }
+   PetscCall(MatNorm(A[0], NORM_FROBENIUS, &norm));
+   PetscCall(MatAXPY(A[1], -1.0, A[0], DIFFERENT_NONZERO_PATTERN));
+   PetscCall(MatNorm(A[1], NORM_FROBENIUS, &diff));
+   PetscCall(VecNorm(b[0], NORM_2, &rhs_norm));
+   PetscCall(VecAXPY(b[1], -1.0, b[0]));
+   PetscCall(VecNorm(b[1], NORM_2, &rhs_diff));
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Quadrature geometry against the affine P1 backend, 5x4 box\n"));
+   PetscCall(Report((PetscBool)(diff <= 1e-13 * norm), ok, "matrix, relative", diff / norm, 1e-13));
+   PetscCall(Report((PetscBool)(rhs_diff <= 1e-13 * rhs_norm), ok, "inflow rhs, relative", rhs_diff / rhs_norm, 1e-13));
+   for (PetscInt v = 0; v < 2; v++) {
+      PetscCall(MatDestroy(&A[v]));
+      PetscCall(VecDestroy(&b[v]));
+      PetscCall(p[v].destroy());
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Check 3
+static PetscErrorCode CheckTranspose(MeshKind kind, PetscInt refine, PetscInt order, DGBasis basis, PetscBool *ok)
+{
+   Problem p;
+   Mat A = NULL, At = NULL, PAP = NULL;
+   Vec vol = NULL, psi = NULL, d = NULL, d_mat = NULL;
+   IS perm = NULL;
+   PetscReal norm = 0.0, diff = 0.0, diag_diff = 0.0;
+   PetscInt rstart = 0, rend = 0, n_two_way = 0;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(p.create(MakeMesh(kind, refine), BCSpec(), 4, order, basis, 1.5, 0.0, 0.0));
+   const PetscInt na = p.quad.n_angles(), rows_per_cell = p.ps.rows_per_cell(), nq = p.disc.n_face_quad();
+   const PetscScalar *omega = p.quad.omega_host();
+
+   for (PetscInt k = 0; k < p.disc.cell_face_offset_host()[p.ps.local_cells]; k++) {
+      if (p.disc.face_neighbour_row_host()[k] < 0) continue;
+      for (PetscInt a = 0; a < na; a++) {
+         PetscReal lo = 0.0, hi = 0.0;
+         for (PetscInt q = k * nq; q < (k + 1) * nq; q++) {
+            const PetscReal s = PetscRealPart(omega[3 * a] * p.disc.face_quad_n_host()[3 * q] + \
+               omega[3 * a + 1] * p.disc.face_quad_n_host()[3 * q + 1]);
+            lo = PetscMin(lo, s);
+            hi = PetscMax(hi, s);
+         }
+         if (lo < -1e-6 && hi > 1e-6) n_two_way++;
+      }
+   }
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &n_two_way, 1, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
+
+   PetscCall(MatConvert(p.op.assembled_mat(), MATAIJ, MAT_INITIAL_MATRIX, &A));
+   PetscCall(MatCreateVecs(A, &psi, &vol));
+   PetscCall(MatGetOwnershipRange(A, &rstart, &rend));
+   std::vector<PetscInt> idx;
+   PetscScalar *v;
+   PetscCall(VecGetArray(vol, &v));
+   for (PetscInt r = rstart; r < rend; r++) {
+      const PetscInt a = r % na;
+      PetscInt opp = -1;
+      for (PetscInt o = 0; o < na; o++) {
+         if (omega[3 * o] == -omega[3 * a] && omega[3 * o + 1] == -omega[3 * a + 1]) opp = o;
+      }
+      PetscCheck(opp >= 0, PETSC_COMM_SELF, PETSC_ERR_PLIB, "no opposite ordinate");
+      idx.push_back(r - a + opp);
+      v[r - rstart] = p.disc.volume_host()[(r - rstart) / rows_per_cell];
+   }
+   PetscCall(VecRestoreArray(vol, &v));
+
+   // The composed diagonal is the assembled one, bitwise
+   PetscCall(VecDuplicate(psi, &d_mat));
+   PetscCall(MatCreateVecs(p.op.assembled_mat(), NULL, &d));
+   PetscCall(p.op.diagonal(d));
+   PetscCall(MatGetDiagonal(A, d_mat));
+   PetscCall(VecAXPY(d_mat, -1.0, d));
+   PetscCall(VecNorm(d_mat, NORM_INFINITY, &diag_diff));
+
+   PetscCall(MatDiagonalScale(A, vol, NULL));
+   PetscCall(ISCreateGeneral(PETSC_COMM_WORLD, (PetscInt)idx.size(), idx.data(), PETSC_COPY_VALUES, &perm));
+   PetscCall(ISSetPermutation(perm));
+   PetscCall(MatTranspose(A, MAT_INITIAL_MATRIX, &At));
+   PetscCall(MatPermute(A, perm, perm, &PAP));
+   PetscCall(MatNorm(A, NORM_FROBENIUS, &norm));
+   PetscCall(MatAXPY(At, -1.0, PAP, DIFFERENT_NONZERO_PATTERN));
+   PetscCall(MatNorm(At, NORM_FROBENIUS, &diff));
+
+   const PetscReal tol = 1e-11;
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Transpose identity, %s, %s, refined %" PetscInt_FMT ", %" PetscInt_FMT \
+      " two-way face-angles (seen from both sides)\n", kind == MeshKind::ANNULUS ? "annulus" : "disc in square", \
+      BasisName(order, basis), refine, n_two_way));
+   if (n_two_way == 0) *ok = PETSC_FALSE;
+   PetscCall(Report((PetscBool)(n_two_way > 0 && diff <= tol * norm), ok, "|(V A)^T - P (V A) P| / |V A|", diff / norm, tol));
+   PetscCall(Report((PetscBool)(diag_diff == 0.0), ok, "composed diagonal, max difference", diag_diff, 0.0));
+
+   PetscCall(MatDestroy(&A));
+   PetscCall(MatDestroy(&At));
+   PetscCall(MatDestroy(&PAP));
+   PetscCall(VecDestroy(&vol));
+   PetscCall(VecDestroy(&psi));
+   PetscCall(VecDestroy(&d));
+   PetscCall(VecDestroy(&d_mat));
+   PetscCall(ISDestroy(&perm));
+   PetscCall(p.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// A pure absorber (sigma 1) whose exact angular flux is f(x, Omega), given with
+// its gradient: solve with f's own source and inflow, and measure the relative
+// L2 error over space and angle
+typedef std::function<PetscReal(const PetscReal *x, const PetscScalar *omega, PetscReal *grad)> Exact;
+
+static PetscErrorCode SolveExact(MeshKind kind, PetscInt refine, PetscInt order, DGBasis basis, const Exact &f, \
+   PetscReal *err, PetscBool *ok)
+{
+   Problem p;
+   Vec psi = NULL, b = NULL;
+   std::vector<PetscReal> x, w, value;
+   PetscReal grad[2], sum[2] = {0.0, 0.0};
+
+   PetscFunctionBeginUser;
+
+   PetscCall(p.create(MakeMesh(kind, refine), BCSpec(), 4, order, basis, 1.0, 0.0, 0.0));
+   PetscCall(MatCreateVecs(p.op.assembled_mat(), &psi, &b));
+   const PetscInt na = p.quad.n_angles(), nb = p.ps.n_basis, nq = p.disc.n_face_quad();
+   const PetscScalar *omega = p.quad.omega_host();
+
+   PetscScalar *b_a;
+   PetscCall(VecGetArrayWrite(b, &b_a));
+   for (PetscInt c = 0; c < p.ps.local_cells; c++) {
+      PetscCall(p.disc.cell_quadrature(c, x, w, value));
+      for (PetscInt i = 0; i < nb; i++) {
+         for (PetscInt a = 0; a < na; a++) {
+            PetscReal rhs = 0.0;
+            for (size_t q = 0; q < w.size(); q++) {
+               const PetscReal u = f(&x[2 * q], &omega[3 * a], grad);
+               rhs += w[q] / p.disc.volume_host()[c] * value[q * nb + i] * \
+                  (PetscRealPart(omega[3 * a]) * grad[0] + PetscRealPart(omega[3 * a + 1]) * grad[1] + u);
+            }
+            for (PetscInt k = p.disc.cell_face_offset_host()[c]; k < p.disc.cell_face_offset_host()[c + 1]; k++) {
+               if (p.disc.face_neighbour_row_host()[k] >= 0) continue;
+               for (PetscInt q = k * nq; q < (k + 1) * nq; q++) {
+                  const PetscReal s = PetscRealPart(omega[3 * a] * p.disc.face_quad_n_host()[3 * q] + \
+                     omega[3 * a + 1] * p.disc.face_quad_n_host()[3 * q + 1]);
+                  if (s < 0.0) rhs -= s * PetscRealPart(p.disc.face_quad_own_host()[q * nb + i]) * \
+                     f(&p.disc.face_quad_x_host()[2 * q], &omega[3 * a], grad);
+               }
+            }
+            b_a[(c * nb + i) * na + a] = rhs;
+         }
+      }
+   }
+   PetscCall(VecRestoreArrayWrite(b, &b_a));
+   PetscCall(p.solve(b, psi, 1e-13, ok));
+
+   const PetscScalar *psi_a;
+   PetscCall(VecGetArrayRead(psi, &psi_a));
+   for (PetscInt c = 0; c < p.ps.local_cells; c++) {
+      PetscCall(p.disc.cell_quadrature(c, x, w, value));
+      for (PetscInt a = 0; a < na; a++) {
+         for (size_t q = 0; q < w.size(); q++) {
+            PetscReal u = 0.0;
+            for (PetscInt i = 0; i < nb; i++) u += value[q * nb + i] * PetscRealPart(psi_a[(c * nb + i) * na + a]);
+            const PetscReal e = f(&x[2 * q], &omega[3 * a], grad);
+            sum[0] += w[q] * PetscSqr(u - e);
+            sum[1] += w[q] * PetscSqr(e);
+         }
+      }
+   }
+   PetscCall(VecRestoreArrayRead(psi, &psi_a));
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, sum, 2, MPIU_REAL, MPIU_SUM, PETSC_COMM_WORLD));
+   *err = PetscSqrtReal(sum[0] / sum[1]);
+
+   PetscCall(VecDestroy(&psi));
+   PetscCall(VecDestroy(&b));
+   PetscCall(p.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Check 4
+static PetscErrorCode CheckExactness(MeshKind kind, PetscInt refine, PetscInt order, DGBasis basis, PetscBool *ok)
+{
+   const PetscReal tol = 1e-11;
+   PetscReal err = 0.0;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Exactness, %s, %s\n", kind == MeshKind::ANNULUS ? "annulus" : \
+      "disc in square", BasisName(order, basis)));
+   PetscCall(SolveExact(kind, refine, order, basis, [](const PetscReal *, const PetscScalar *, PetscReal *g) { \
+      g[0] = g[1] = 0.0; return 1.0; }, &err, ok));
+   PetscCall(Report((PetscBool)(err <= tol), ok, "constant", err, tol));
+   if (order == 1 && basis == DGBasis::P) {
+      PetscCall(SolveExact(kind, refine, order, basis, [](const PetscReal *x, const PetscScalar *, PetscReal *g) { \
+         g[0] = 0.7; g[1] = -1.1; return 3.0 + 0.7 * x[0] - 1.1 * x[1]; }, &err, ok));
+      PetscCall(Report((PetscBool)(err <= tol), ok, "linear field", err, tol));
+   }
+
+   // The constant through the library's own inflow and source
+   Problem p;
+   BCSpec bcs;
+   Vec psi = NULL, b = NULL;
+   for (PetscInt id = 1; id <= (kind == MeshKind::ANNULUS ? 2 : 4); id++) bcs.set_inflow(id, 2.0);
+   PetscCall(p.create(MakeMesh(kind, refine), bcs, 4, order, basis, 1.5, 0.5, 2.0));
+   PetscCall(MatCreateVecs(p.op.assembled_mat(), &psi, &b));
+   PetscCall(p.library_rhs(b));
+   PetscCall(p.solve(b, psi, 1e-13, ok));
+   const PetscScalar *a;
+   const PetscScalar expected = 2.0 / p.quad.sum_weights();
+   err = 0.0;
+   PetscCall(VecGetArrayRead(psi, &a));
+   for (PetscInt r = 0; r < p.ps.local_rows(); r++) {
+      const PetscBool average = (PetscBool)((r / p.ps.n_angles) % p.ps.n_basis == 0);
+      err = PetscMax(err, PetscAbsScalar(a[r] - (average ? expected : 0.0)) / PetscAbsScalar(expected));
+   }
+   PetscCall(VecRestoreArrayRead(psi, &a));
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &err, 1, MPIU_REAL, MPIU_MAX, PETSC_COMM_WORLD));
+   PetscCall(Report((PetscBool)(err <= tol), ok, "constant through the library rhs, with scatter", err, tol));
+   PetscCall(VecDestroy(&psi));
+   PetscCall(VecDestroy(&b));
+   PetscCall(p.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Check 5
+static PetscErrorCode CheckOrder(PetscInt order, DGBasis basis, PetscReal min_order, PetscBool *ok)
+{
+   PetscReal err[4];
+
+   PetscFunctionBeginUser;
+
+   for (PetscInt l = 0; l < 4; l++) {
+      PetscCall(SolveExact(MeshKind::ANNULUS, l, order, basis, [](const PetscReal *x, const PetscScalar *o, PetscReal *g) { \
+         const PetscReal mu = PetscRealPart(o[0]), arg = 1.3 * x[0] + 0.9 * x[1] + mu; \
+         g[0] = 1.3 * PetscCosReal(arg); \
+         g[1] = 0.9 * PetscCosReal(arg); \
+         return 2.0 + PetscSinReal(arg); }, &err[l], ok));
+   }
+   const PetscReal observed = PetscLog2Real(err[2] / err[3]);
+   const PetscBool pass = (PetscBool)(observed >= min_order);
+   if (!pass) *ok = PETSC_FALSE;
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Order, annulus, %s: L2 error %.3e / %.3e / %.3e / %.3e on 8 / 32 / 128 / 512 " \
+      "cells, observed order %.2f (min %.1f)%s\n", BasisName(order, basis), (double)err[0], (double)err[1], (double)err[2], \
+      (double)err[3], (double)observed, (double)min_order, pass ? "" : " FAILED"));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Check 6. Diffusion with a unit source, zero at the extrapolated boundary. On
+// the annulus phi = 3 sigma (A ln r + B - r^2 / 4); on a unit square, the sine
+// series
+static PetscReal Diffusion(MeshKind kind, PetscReal sigma, const PetscReal *x)
+{
+   const PetscReal ext = 0.7104 / sigma;
+   if (kind == MeshKind::ANNULUS) {
+      const PetscReal r0 = 1.0 - ext, r1 = 2.0 + ext, r = PetscSqrtReal(x[0] * x[0] + x[1] * x[1]);
+      const PetscReal A = 0.25 * (r1 * r1 - r0 * r0) / PetscLogReal(r1 / r0), B = 0.25 * r0 * r0 - A * PetscLogReal(r0);
+      return 3.0 * sigma * (A * PetscLogReal(r) + B - 0.25 * r * r);
+   }
+   const PetscReal L = 1.0 + 2.0 * ext;
+   PetscReal phi = 0.0;
+   for (PetscInt m = 1; m < 60; m += 2) {
+      for (PetscInt n = 1; n < 60; n += 2) {
+         phi += PetscSinReal(m * PETSC_PI * (x[0] + ext) / L) * PetscSinReal(n * PETSC_PI * (x[1] + ext) / L) * 16.0 / \
+            (m * n * PETSC_PI * PETSC_PI) / ((m * m + n * n) * PETSC_PI * PETSC_PI / (L * L));
+      }
+   }
+   return 3.0 * sigma * phi;
+}
+
+static PetscErrorCode ThickError(MeshKind kind, DGBasis basis, PetscInt refine, PetscReal sigma, PetscReal *err, \
+   PetscInt *its, PetscBool *ok)
+{
+   Problem p;
+   Vec psi = NULL, b = NULL;
+   PlexMeshSpec mesh = MakeMesh(kind, refine);
+
+   PetscFunctionBeginUser;
+
+   if (kind == MeshKind::BOX) {
+      mesh.n_cells[0] = mesh.n_cells[1] = 4;
+      mesh.lengths[0] = mesh.lengths[1] = 1.0;
+   }
+   PetscCall(p.create(mesh, BCSpec(), 4, 1, basis, sigma, sigma, 1.0, PETSC_TRUE));
+   PetscCall(MatCreateVecs(p.op.assembled_mat(), &psi, &b));
+   PetscCall(p.library_rhs(b));
+   PetscCall(p.solve(b, psi, 1e-8, ok, its));
+
+   auto w_h = Kokkos::create_mirror_view(Kokkos::HostSpace(), p.quad.w_d());
+   Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), w_h, p.quad.w_d());
+   PetscGetKokkosExecutionSpace().fence();
+   std::vector<PetscReal> x, w, value;
+   PetscReal sum[2] = {0.0, 0.0};
+   const PetscScalar *a;
+   PetscCall(VecGetArrayRead(psi, &a));
+   for (PetscInt c = 0; c < p.ps.local_cells; c++) {
+      PetscCall(p.disc.cell_quadrature(c, x, w, value));
+      PetscReal phi = 0.0, exact = 0.0;
+      for (PetscInt n = 0; n < p.ps.n_angles; n++) phi += PetscRealPart(w_h(n, 0) * a[c * p.ps.rows_per_cell() + n]);
+      for (size_t q = 0; q < w.size(); q++) exact += w[q] / p.disc.volume_host()[c] * Diffusion(kind, sigma, &x[2 * q]);
+      sum[0] += p.disc.volume_host()[c] * PetscSqr(phi - exact);
+      sum[1] += p.disc.volume_host()[c] * PetscSqr(exact);
+   }
+   PetscCall(VecRestoreArrayRead(psi, &a));
+   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, sum, 2, MPIU_REAL, MPIU_SUM, PETSC_COMM_WORLD));
+   *err = PetscSqrtReal(sum[0] / sum[1]);
+   PetscCall(VecDestroy(&psi));
+   PetscCall(VecDestroy(&b));
+   PetscCall(p.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode CheckThick(PetscBool *ok)
+{
+   const PetscReal q_max[2] = {0.03, 0.30}, p_min[2] = {0.40, 0.40};
+   const MeshKind kinds[2] = {MeshKind::BOX, MeshKind::ANNULUS};
+
+   PetscFunctionBeginUser;
+
+   for (PetscInt k = 0; k < 2; k++) {
+      PetscReal err[2];
+      PetscInt its[2];
+      PetscCall(ThickError(kinds[k], DGBasis::P, 1, 1000.0, &err[0], &its[0], ok));
+      PetscCall(ThickError(kinds[k], DGBasis::Q, 1, 1000.0, &err[1], &its[1], ok));
+      const PetscBool pass = (PetscBool)(err[0] >= p_min[k] && err[1] <= q_max[k]);
+      if (!pass) *ok = PETSC_FALSE;
+      PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Thick quads, pure scatter, %s: error against diffusion P1 %.3e (at least " \
+         "%.2f: it has no thick limit here), Q1 %.3e (at most %.2f)%s\n", k == 0 ? "8x8 box, 125 mean free paths a cell" : \
+         "annulus, 2 cells of 500 across", (double)err[0], (double)p_min[k], (double)err[1], (double)q_max[k], \
+         pass ? "" : " FAILED"));
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Check 7. What must be refused, with the error printing silenced
+static PetscErrorCode CheckErrorPaths(PetscBool *ok)
+{
+   PetscFunctionBeginUser;
+
+   for (PetscInt path = 0; path < 4; path++) {
+      static const char *what[4] = {"a circle no edge lies on", "the Q1 basis on triangles", "a reflective arc", \
+         "the affine DG1 term on quadrature geometry"};
+      PlexMeshSpec mesh = MakeMesh(MeshKind::ANNULUS, 1);
+      BCSpec bcs;
+      SNQuadrature2D quad;
+      PhaseSpace ps;
+      UnstructuredDG disc;
+      StreamingTermDG1 affine;
+      PetscErrorCode ierr = PETSC_SUCCESS;
+
+      if (path == 0) mesh.circles[0].radius = 1.1;
+      if (path == 1) {
+         mesh = PlexMeshSpec();
+         mesh.dimension = 2;
+         mesh.file = "meshes/square_2x2_tri.msh";
+      }
+      if (path == 2) bcs.set(1, BCType::REFLECT);
+      PetscCall(quad.create(2));
+      PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+      ierr = disc.create_mesh(PETSC_COMM_WORLD, mesh);
+      if (!ierr) ierr = ps.create(PETSC_COMM_WORLD, disc.n_global_cells(), quad.n_angles());
+      if (!ierr) ierr = disc.create(ps, quad, bcs, 1, DGBasis::Q);
+      if (!ierr && path == 3) ierr = affine.create(ps, disc);
+      PetscCall(PetscPopErrorHandler());
+      const PetscBool refused = (PetscBool)(ierr != PETSC_SUCCESS);
+      if (!refused) *ok = PETSC_FALSE;
+      PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Refused, %s: %s\n", what[path], refused ? "yes" : "no FAILED"));
+      PetscCall(disc.destroy());
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+int main(int argc, char **args)
+{
+   PetscBool ok = PETSC_TRUE;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(PetscInitialize(&argc, &args, NULL, NULL));
+   PCRegister_PFLARE();
+   {
+      for (PetscInt refine = 0; refine <= 3; refine++) {
+         PetscCall(CheckGeometry(MeshKind::ANNULUS, refine, DGBasis::Q, &ok));
+         PetscCall(CheckGeometry(MeshKind::DISC, refine, DGBasis::P, &ok));
+      }
+      PetscCall(CheckAgainstAffine(&ok));
+      for (PetscInt refine = 0; refine <= 1; refine++) {
+         PetscCall(CheckTranspose(MeshKind::ANNULUS, refine + 1, 1, DGBasis::Q, &ok));
+         PetscCall(CheckTranspose(MeshKind::DISC, refine, 1, DGBasis::P, &ok));
+      }
+      PetscCall(CheckTranspose(MeshKind::DISC, 1, 0, DGBasis::P, &ok));
+      PetscCall(CheckExactness(MeshKind::ANNULUS, 1, 1, DGBasis::Q, &ok));
+      PetscCall(CheckExactness(MeshKind::ANNULUS, 1, 1, DGBasis::P, &ok));
+      PetscCall(CheckExactness(MeshKind::DISC, 1, 1, DGBasis::Q, &ok));
+      PetscCall(CheckExactness(MeshKind::DISC, 1, 1, DGBasis::P, &ok));
+      PetscCall(CheckExactness(MeshKind::DISC, 1, 0, DGBasis::P, &ok));
+      PetscCall(CheckOrder(1, DGBasis::Q, 1.8, &ok));
+      PetscCall(CheckOrder(1, DGBasis::P, 1.8, &ok));
+      PetscCall(CheckOrder(0, DGBasis::P, 0.8, &ok));
+      PetscCall(CheckThick(&ok));
+      PetscCall(CheckErrorPaths(&ok));
+   }
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s\n", ok ? "verify_curvedk: all checks passed" : "verify_curvedk: FAILED"));
+   PetscCall(PetscFinalize());
+   return ok ? 0 : 1;
+}

@@ -9,9 +9,17 @@ This file is what is open. The finished phases' narratives, every postscript, th
 notes and the pre-restructure "Current state" paragraph are in `docs/dev/history.md`,
 verbatim; "Where the notes live" at the end maps the names code comments use onto it.
 
-## Current state (updated 2026-10-13)
+## Current state (updated 2026-12-16)
 
 ### Next up
+- Landed 2026-12-16: exactly curved 2D cells (`mesh.circles`, `mesh.refine`) and the Q1
+  basis (`mesh.basis`) on the DG backend. Q1 keeps the thick limit on quads, where P1
+  locks. Open follow-ups:
+  - [ ] DSA on this geometry: Q1 is for thick scattering problems and has none, so they
+    pay in iterations (hundreds at c = 1).
+  - [ ] C5G7 with exact pins: the geometry is here, the mesh, an eigenvalue mode and the
+    DSA are not.
+  - [ ] 3D (cylinders): Q1 has 8 functions there, over `ElementBlockInverse::MAX_BLOCK`.
 - Upscatter is in (Oct 2026): the driver's group sweep repeats over the thermal groups
   (from the first group anything upscatters into) as a block Gauss-Seidel outer
   iteration, warm-starting each group's KSP from its last psi and stopping on an

@@ -1,0 +1,49 @@
+{
+ "_comment": "A source disc of radius 0.5 in a 2 x 2 square, its edge an exact circle between material cells: tests/meshes/disc_in_square_quad.msh (9 quads) refined three times, at DG1 with the default P1 basis on the curved cells. Reflective left and bottom, so the mirror couplings sit on quadrature geometry too.",
+ "dimension": 2,
+ "mesh": {
+  "type": "unstructured",
+  "file": "../meshes/disc_in_square_quad.msh",
+  "refine": 3,
+  "circles": [
+   {"centre": [1.0, 1.0], "radius": 0.5}
+  ],
+  "order": 1
+ },
+ "sn_order": 4,
+ "materials": {
+  "n_groups": 1,
+  "materials": [
+   {
+    "id": 0,
+    "name": "moderator",
+    "Sigma_t": [2.0],
+    "Sigma_s": [
+     [1.5]
+    ],
+    "Source": [0.0]
+   },
+   {
+    "id": 1,
+    "name": "pin",
+    "Sigma_t": [5.0],
+    "Sigma_s": [
+     [1.0]
+    ],
+    "Source": [1.0]
+   }
+  ]
+ },
+ "regions": {
+  "background": "moderator",
+  "cell_sets": {
+   "1": "pin"
+  }
+ },
+ "boundary_conditions": {
+  "left": "reflect",
+  "bottom": "reflect",
+  "right": "vacuum",
+  "top": "vacuum"
+ }
+}

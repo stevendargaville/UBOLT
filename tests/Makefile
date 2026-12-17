@@ -127,6 +127,8 @@ endif
 	./transportk -problem problems/plex_box_50_st2.json -ksp_max_it 6
 	@echo "Check 2D unstructured quad box at DG1"
 	./transportk -problem problems/plex_box_50_st2_dg1.json -ksp_max_it 7
+	@echo "Check exactly curved cells and the Q1 basis: geometry, identities, exactness, order and thick quads"
+	./verify_curvedk
 	@echo "Check the CG-SUPG backend: element tables, consistency, order and the two slab benchmarks"
 	./verify_cgk
 	@echo "Check 2D unstructured quad box, CG-SUPG, the twin of plex_box_50_st2"
@@ -723,6 +725,16 @@ ifeq ($(PETSC_HAVE_TETMESHER),1)
 	@echo "Test 3D unstructured tetrahedra at DG1, scattering ratio 0.5"
 	./transportk -problem problems/plex_tet_6_st2_dg1.json -ksp_max_it 5
 endif
+	@echo "Test 2D annulus between exact circles at DG1, Q1 basis"
+	./transportk -problem problems/plex_annulus_q1.json -ksp_max_it 6
+	@echo "Test 2D annulus between exact circles, matrix-free removal against the assembled one"
+	./transportk -problem problems/plex_annulus_q1.json -check_matfree -ksp_max_it 6
+	@echo "Test 2D annulus between exact circles, matrix-free removal on a reference-shifted pmat"
+	./transportk -problem problems/plex_annulus_q1.json -matfree_removal -precon_ref_shift -ksp_max_it 6
+	@echo "Test 2D disc source in a square, its edge an exact circle, at DG1"
+	./transportk -problem problems/plex_disc_p1.json -ksp_max_it 8
+	@echo "Test 2D unstructured quad box, Q1 basis against the infinite-medium solution"
+	./transportk -problem problems/plex_box_30_inf_medium_q1.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 13
 	@echo "Test 2D unstructured Gmsh file at DG1, Cell Sets materials and Face Sets boundary conditions"
 	./transportk -problem problems/plex_square_msh_dg1.json -ksp_max_it 5
 	@echo "Test 2D unstructured quad box at DG1, vacuum + reflective faces against the infinite-medium solution"
@@ -1228,6 +1240,16 @@ ifeq ($(PETSC_HAVE_TETMESHER),1)
 	@echo "Test 3D unstructured tetrahedra at DG1 in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_tet_6_st2_dg1.json -ksp_max_it 5
 endif
+	@echo "Test exactly curved cells and the Q1 basis in parallel"
+	$(MPIEXEC) -n 2 ./verify_curvedk
+	@echo "Test exactly curved cells and the Q1 basis on 4 ranks"
+	$(MPIEXEC) -n 4 ./verify_curvedk
+	@echo "Test 2D annulus between exact circles at DG1, Q1 basis, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_annulus_q1.json -ksp_max_it 6
+	@echo "Test 2D disc source in a square, its edge an exact circle, at DG1 in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_disc_p1.json -ksp_max_it 8
+	@echo "Test 2D unstructured quad box, Q1 basis against the infinite-medium solution in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_30_inf_medium_q1.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 13
 	@echo "Test 2D unstructured Gmsh file at DG1 in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_square_msh_dg1.json -ksp_max_it 5
 	@echo "Test 2D unstructured quad box at DG1 against the infinite-medium solution in parallel"

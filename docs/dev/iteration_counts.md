@@ -1,6 +1,6 @@
 # Pinned iteration counts
 
-`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-10-13, generated from its recipe lines (420 `transportk` lines, 257 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
+`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-12-16, generated from its recipe lines (428 `transportk` lines, 262 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
 
 How to read the tables:
 - A pin is the count measured on the local opt arch (`arch-linux-c-opt`), exactly, unless the note column says a CI image needed more (the pin policy is in `docs/dev/testing.md`).
@@ -283,6 +283,11 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `plex_cube_diffusive_dg1` | `-precon_dsa` | 8 | 8 | - | short |  |
 | `plex_decades4_dg1` | `-matfree_removal -precon_ref_shift` | 65 | - | - | short |  |
 | `plex_decades4_dg1` | `-matfree_removal -precon_ref_shift -precon_ref_k 4` | 36 | 36 | - | short |  |
+| `plex_annulus_q1` |  | 6 | 6 | - | short | exact circles, Q1 |
+| `plex_annulus_q1` | `-check_matfree` | 6 | - | - | short | exact circles, Q1 |
+| `plex_annulus_q1` | `-matfree_removal -precon_ref_shift` | 6 | - | - | short | exact circles, Q1 |
+| `plex_box_30_inf_medium_q1` | `-check_inf_medium -ksp_rtol 1e-12` | 13 | 13 | - | short | Q1 |
+| `plex_disc_p1` |  | 8 | 8 | - | short | exact circle, P1 |
 | `plex_square_msh_dg1` |  | 5 | 5 | - | short |  |
 | `plex_tet_6_inf_medium_dg1` | `-check_inf_medium -ksp_rtol 1e-12` | 12 | 12 | - | short (needs tetmesher) |  |
 | `plex_tet_6_st2_dg1` |  | 5 | 5 | - | short (needs tetmesher) |  |

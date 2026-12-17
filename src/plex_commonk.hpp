@@ -68,6 +68,140 @@ static inline PetscErrorCode CountOwnedPoints(DM dm, MPI_Comm comm, PetscInt sta
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// The four vertices of a 2D quad cell, anticlockwise, and their coordinates.
+// PETSc's closure of a cell lists its vertices last, in order round the cell; a
+// cell whose order is clockwise is turned over, first vertex kept. Distribution
+// keeps a cell's cone, so a ghost's vertices come out in its owner's order
+static inline PetscErrorCode QuadVertices(DM dm, PetscSection csec, const PetscScalar *coords, PetscInt c, \
+   PetscInt vertex[4], PetscReal x[4][2])
+{
+   PetscInt n_closure = 0, v_start = 0, v_end = 0, n = 0;
+   PetscInt *closure = nullptr;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(DMPlexGetDepthStratum(dm, 0, &v_start, &v_end));
+   PetscCall(DMPlexGetTransitiveClosure(dm, c, PETSC_TRUE, &n_closure, &closure));
+   for (PetscInt q = 0; q < n_closure; q++) {
+      const PetscInt p = closure[2 * q];
+      if (p < v_start || p >= v_end) continue;
+      if (n < 4) vertex[n] = p;
+      n++;
+   }
+   PetscCall(DMPlexRestoreTransitiveClosure(dm, c, PETSC_TRUE, &n_closure, &closure));
+   PetscCheck(n == 4, PETSC_COMM_SELF, PETSC_ERR_SUP, "cell %" PetscInt_FMT " has %" PetscInt_FMT " vertices - " \
+      "circles and the Q1 basis need a mesh of quads", c, n);
+
+   for (PetscInt pass = 0; pass < 2; pass++) {
+      PetscReal area = 0.0;
+      for (PetscInt k = 0; k < 4; k++) {
+         PetscInt off = 0;
+         PetscCall(PetscSectionGetOffset(csec, vertex[k], &off));
+         for (PetscInt d = 0; d < 2; d++) x[k][d] = PetscRealPart(coords[off + d]);
+      }
+      for (PetscInt k = 0; k < 4; k++) area += x[k][0] * x[(k + 1) % 4][1] - x[k][1] * x[(k + 1) % 4][0];
+      if (area > 0.0) break;
+      PetscCheck(pass == 0 && area < 0.0, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "cell %" PetscInt_FMT " has no area", c);
+      const PetscInt swap = vertex[1];
+      vertex[1] = vertex[3];
+      vertex[3] = swap;
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Build the exact patch of every cell of the coarse mesh (PatchMap2D), an edge
+// with both ends on a circle being the arc, and label each cell "ubolt_patch"
+// with its index into `patches`. Refinement and distribution carry the label
+// down, so every fine cell names its patch. All ranks get every patch: the
+// coarse mesh is the small one. A circle that no edge lies on is an error - it
+// would silently be a polygon. Collective, before any distribution with overlap
+static inline PetscErrorCode LabelPatches(MPI_Comm comm, DM dm, const std::vector<MeshCircle> &circles, \
+   std::vector<PatchMap2D> &patches)
+{
+   DMLabel label = NULL;
+   PetscSection csec = NULL;
+   Vec coords_vec = NULL;
+   const PetscScalar *coords = nullptr;
+   PetscInt c_start = 0, c_end = 0, dim = 0;
+   PetscMPIInt size = 1, rank = 0;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(DMGetDimension(dm, &dim));
+   PetscCheck(dim == 2, comm, PETSC_ERR_SUP, "circles are for a 2D mesh, this one is %" PetscInt_FMT "D", dim);
+   PetscCallMPI(MPI_Comm_size(comm, &size));
+   PetscCallMPI(MPI_Comm_rank(comm, &rank));
+   PetscCall(DMGetCoordinatesLocalSetUp(dm));
+   PetscCall(DMGetCoordinateSection(dm, &csec));
+   PetscCall(DMGetCoordinatesLocal(dm, &coords_vec));
+   PetscCall(VecGetArrayRead(coords_vec, &coords));
+   PetscCall(DMPlexGetHeightStratum(dm, 0, &c_start, &c_end));
+
+   std::vector<PatchMap2D> local(c_end - c_start);
+   std::vector<PetscInt> n_arcs(circles.size(), 0);
+   for (PetscInt c = c_start; c < c_end; c++) {
+      PetscInt vertex[4];
+      PetscReal x[4][2];
+      const MeshCircle *edge[4];
+      PetscCall(QuadVertices(dm, csec, coords, c, vertex, x));
+      for (PetscInt k = 0; k < 4; k++) {
+         edge[k] = nullptr;
+         for (size_t i = 0; i < circles.size(); i++) {
+            const PetscReal *a = x[k], *b = x[(k + 1) % 4], *o = circles[i].centre, r = circles[i].radius;
+            if (PetscAbsReal(PetscSqrtReal(PetscSqr(a[0] - o[0]) + PetscSqr(a[1] - o[1])) - r) > 1e-8 * r) continue;
+            if (PetscAbsReal(PetscSqrtReal(PetscSqr(b[0] - o[0]) + PetscSqr(b[1] - o[1])) - r) > 1e-8 * r) continue;
+            PetscCheck(!edge[k], PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "an edge has both ends on two circles");
+            edge[k] = &circles[i];
+            n_arcs[i]++;
+         }
+      }
+      PetscCall(local[c - c_start].create(x, edge));
+   }
+   PetscCall(VecRestoreArrayRead(coords_vec, &coords));
+
+   for (size_t i = 0; i < circles.size(); i++) {
+      PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, &n_arcs[i], 1, MPIU_INT, MPI_SUM, comm));
+      PetscCheck(n_arcs[i] > 0, comm, PETSC_ERR_ARG_WRONG, "no edge of the mesh lies on the circle of radius %g " \
+         "about (%g, %g) - both ends of an edge have to be on it", (double)circles[i].radius, \
+         (double)circles[i].centre[0], (double)circles[i].centre[1]);
+   }
+
+   std::vector<PetscMPIInt> count(size, 0), displ(size + 1, 0);
+   const PetscInt n_real = (PetscInt)(sizeof(PatchMap2D) / sizeof(PetscReal));
+   PetscCall(PetscMPIIntCast(n_real * (PetscInt)local.size(), &count[rank]));
+   PetscCallMPI(MPI_Allgather(MPI_IN_PLACE, 1, MPI_INT, count.data(), 1, MPI_INT, comm));
+   for (PetscMPIInt p = 0; p < size; p++) displ[p + 1] = displ[p] + count[p];
+   patches.resize(displ[size] / n_real);
+   PetscCallMPI(MPI_Allgatherv(local.data(), count[rank], MPIU_REAL, patches.data(), count.data(), displ.data(), \
+      MPIU_REAL, comm));
+
+   PetscCall(DMCreateLabel(dm, "ubolt_patch"));
+   PetscCall(DMGetLabel(dm, "ubolt_patch", &label));
+   for (PetscInt c = c_start; c < c_end; c++) \
+      PetscCall(DMLabelSetValue(label, c, displ[rank] / n_real + c - c_start));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// One uniform refinement in place of the DM
+static inline PetscErrorCode RefineUniform(DM *dm)
+{
+   DM fine = NULL;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(DMPlexSetRefinementUniform(*dm, PETSC_TRUE));
+   PetscCall(DMRefine(*dm, PetscObjectComm((PetscObject)*dm), &fine));
+   PetscCheck(fine, PetscObjectComm((PetscObject)*dm), PETSC_ERR_PLIB, "DMRefine returned no mesh");
+   PetscCall(DMDestroy(dm));
+   *dm = fine;
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 // Build (or read) the mesh and distribute it with a one-cell overlap, under
 // the given adjacency - (useCone, !useClosure) is face adjacency, the DG
 // backend's: the overlap is the face neighbours only. (!useCone, useClosure)
@@ -78,8 +212,11 @@ static inline PetscErrorCode CountOwnedPoints(DM dm, MPI_Comm comm, PetscInt sta
 // As in the DMDA backends we deliberately do NOT call DMSetFromOptions: it
 // would expose -dm_plex_box_faces, -dm_refine and friends, any of which could
 // resize the mesh out from under the PhaseSpace
+//
+// mesh.refine uniform refinements: on one rank while the mesh is small, then
+// the distributed mesh, so no step holds the fine mesh on one rank
 static inline PetscErrorCode UboltCreatePlexMesh(MPI_Comm comm, const PlexMeshSpec &mesh, PetscBool use_cone, \
-   PetscBool use_closure, DM *dm_out)
+   PetscBool use_closure, std::vector<PatchMap2D> *patches, DM *dm_out)
 {
    DM dm = NULL, dm_dist = NULL;
    PetscPartitioner part = NULL;
@@ -133,6 +270,24 @@ static inline PetscErrorCode UboltCreatePlexMesh(MPI_Comm comm, const PlexMeshSp
    PetscCheck(dm_dim == mesh.dimension, comm, PETSC_ERR_ARG_INCOMP, \
       "the mesh is %" PetscInt_FMT "D but dimension %" PetscInt_FMT " was asked for", dm_dim, mesh.dimension);
 
+   // Off the coarse mesh: its vertices are the ones that sit on the circles
+   if (!mesh.circles.empty()) PetscCall(LabelPatches(comm, dm, mesh.circles, *patches));
+
+   // Refine before distributing until every rank will get a fair share of
+   // cells, the rest after
+   PetscCheck(mesh.refine >= 0, comm, PETSC_ERR_ARG_OUTOFRANGE, "a mesh cannot be refined %" PetscInt_FMT \
+      " times", mesh.refine);
+   PetscMPIInt size = 1;
+   PetscInt refine = mesh.refine;
+   PetscCallMPI(MPI_Comm_size(comm, &size));
+   for (; refine > 0; refine--) {
+      PetscInt start = 0, end = 0, n_global = 0;
+      PetscCall(DMPlexGetHeightStratum(dm, 0, &start, &end));
+      PetscCall(CountOwnedPoints(dm, comm, start, end, &n_global));
+      if (size > 1 && n_global >= 8 * (PetscInt)size) break;
+      PetscCall(RefineUniform(&dm));
+   }
+
    // Set BEFORE distributing: it decides what the overlap brings in
    PetscCall(DMSetAdjacency(dm, PETSC_DEFAULT, use_cone, use_closure));
 
@@ -145,10 +300,21 @@ static inline PetscErrorCode UboltCreatePlexMesh(MPI_Comm comm, const PlexMeshSp
 
    // On one rank there is nothing to distribute and PETSc hands back NULL:
    // the serial mesh is the mesh
-   PetscCall(DMPlexDistribute(dm, 1, NULL, &dm_dist));
+   PetscCall(DMPlexDistribute(dm, refine > 0 ? 0 : 1, NULL, &dm_dist));
    if (dm_dist) {
       PetscCall(DMDestroy(&dm));
       dm = dm_dist;
+   }
+   if (refine > 0) {
+      for (; refine > 0; refine--) PetscCall(RefineUniform(&dm));
+      // The overlap last, and the adjacency again: a refined DM is a new DM
+      PetscCall(DMSetAdjacency(dm, PETSC_DEFAULT, use_cone, use_closure));
+      dm_dist = NULL;
+      PetscCall(DMPlexDistributeOverlap(dm, 1, NULL, &dm_dist));
+      if (dm_dist) {
+         PetscCall(DMDestroy(&dm));
+         dm = dm_dist;
+      }
    }
    PetscCall(DMGetCoordinatesLocalSetUp(dm));
    PetscCall(DMViewFromOptions(dm, NULL, "-ubolt_dm_view"));

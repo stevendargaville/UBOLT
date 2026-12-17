@@ -25,7 +25,7 @@ current. The long-form design is `docs/architecture.md`.
    prerequisites, never flags.
 
 ## Test
-- `make check` (fast, 19 runs) < `make tests_short` < `make tests`, from the top directory. Run once and
+- `make check` (fast, 20 runs) < `make tests_short` < `make tests`, from the top directory. Run once and
   trust `make`'s exit code: 0 is a pass. Do not re-run to grep the output.
 - Solve recipes pin `-ksp_max_it` (upscatter recipes also `-outer_max_it`) in `tests/Makefile`, the only
   source of truth for pins (`docs/dev/iteration_counts.md` mirrors it). Pin the local opt arch's count; CI
@@ -74,16 +74,17 @@ current. The long-form design is `docs/architecture.md`.
 | `bc_spec.hpp` | `BCSpec`, `BCFace`, `BCType`, `VacuumTreatment` | Keyed by "Face Sets" ids (`FACE_*`); `GHOST_FLUX` default, `DIRICHLET_CELL` opt-in |
 | `material_spec.hpp` | `MaterialSpec`, `MaterialSourceTable`, `UboltFillSource`, `UboltFillCellSource`, `UboltCheckMaterialIds` | Dense material ids 0..n-1; which cells are which material is painted by the backend |
 | `material_regions.hpp` | `MaterialInterval1D`, `MaterialBox2D`/`3D` | Centroid membership, inclusive, later regions win |
-| `plex_mesh_spec.hpp` | `PlexMeshSpec` | A box built in code (quad/hex or `simplex`) or a mesh file |
+| `plex_mesh_spec.hpp` | `PlexMeshSpec` | A box built in code (quad/hex or `simplex`) or a mesh file; `refine` and `circles` are DG only |
+| `patch_map.hpp` | `MeshCircle`, `PatchMap2D` | A coarse quad's exact rational map; an edge with both ends on a circle IS the arc. Host only |
 | `problem_spec.hpp` | `ProblemSpec`, `BackendKind` | JSON reader (`src/problem_speck`); schema in `docs/problem_files.md` |
 | `coo_pattern.hpp` | `CooPattern`, `BoundaryInfo`, `UboltFillInflow`, `UboltZeroReflectRows` | Slot maps + BC rows; `ghost_inflow_d` is the ghost-flux rhs |
 | `discretisation.hpp` | `Discretisation` base + `BoundaryRows` | The backend contract (5 steps in the header); `set_uniform_pattern`/`set_pattern` take a `BoundaryRows` |
 | `structured_fd_1d/2d/3d.hpp` | `StructuredFD1D`/`2D`/`3D` on a DMDA | 2D/3D share `src/structured_fd_commonk.hpp` (`CheckDALayout<DIM>`); 3D bottom/top are Z |
 | `plex_discretisation.hpp` | `PlexDiscretisation` | Mesh creation + painting shared by both plex backends; plumbing in `src/plex_commonk.hpp` (`CheckPlexStratumLayout`) |
-| `unstructured_dg.hpp` | `UnstructuredDG`, DG0/DG1 upwind on DMPlex | Two-stage: `create_mesh`, `PhaseSpace::create` off `n_global_cells()`, then `create(ps, quad, bcs, order)`; DG1 is ghost-flux only; `scalar_flux_gradient` (from psi, or `_from_phi`) |
+| `unstructured_dg.hpp` | `UnstructuredDG`, DG0/DG1 upwind on DMPlex | Two-stage: `create_mesh`, `PhaseSpace::create` off `n_global_cells()`, then `create(ps, quad, bcs, order)`; DG1 is ghost-flux only; `scalar_flux_gradient` (from psi, or `_from_phi`). Circles or `DGBasis::Q` switch to quadrature geometry (`uses_quadrature()`, `src/unstructured_dg_quadk`): 2D quads, upwinding per face POINT, no DSA |
 | `unstructured_cg.hpp` | `UnstructuredCG`, P1/Q1 CG-SUPG | Rows per VERTEX, xsections per local ELEMENT; weak BCs, no BC rows; `add_weighted_load` |
 | `operator_term.hpp` | `OperatorTerm` | `assembled`/`matrix_free`, `set_group`, `assemble_add`/`apply_add`, `has_diagonal`/`add_diagonal`, `is_scattering` (default no: a term is part of L unless it says so; a scatter must be matrix-free) |
-| `terms.hpp` | `StructuredStreamingTerm` (`StreamingTerm1D`/`2D`/`3D`), `StreamingTermDG0`/`DG1`, `RemovalTerm`, `ScatteringTerm` | DG streaming takes no quadrature (reads the backend's); `RemovalTerm` can be matrix-free |
+| `terms.hpp` | `StructuredStreamingTerm` (`StreamingTerm1D`/`2D`/`3D`), `StreamingTermDG0`/`DG1`/`DGQuadrature`, `RemovalTerm`, `ScatteringTerm` | DG streaming takes no quadrature (reads the backend's); `RemovalTerm` can be matrix-free |
 | `terms_cg.hpp` | `SUPGTermCG`, `ScatteringTermCG`, `GroupTransferCG`, `UboltFillSourceCG` | CG siblings of the generic terms: SUPG couples a vertex's star and depends on angle |
 | `multigroup.hpp` | `GroupXSections`, `GroupSource`, `GroupTransfer` | Tables LayoutRight, group slowest; `GroupSource` = `add_external` / `set_scalar_flux` (optionally measuring the change, for the outer iteration) / `add_transfer`; `GroupTransfer` only: `enable_current` (cache J per group too), `expand_p1`, `scalar_flux(g)` - the moments store; CG has none |
 | `transport_operator.hpp` | `TransportOperator` | Assembled terms in one matrix + matrix-free terms behind a MatShell; `set_group`, `assemble`, `diagonal`; `unscattered_mat()` = L, every term but the scatter (a second shell) |
@@ -102,9 +103,10 @@ current. The long-form design is `docs/architecture.md`.
 | `verify_quadraturek` | The generated quadrature sets against their defining moment conditions |
 | `verify_2dk`, `verify_3dk` | Structured discretisation: pure-streaming closed form, shell vs reference matrix, library rhs, `A^T = P A P` under ghost-flux |
 | `verify_plexk` | DG0 plex vs its structured twin to rounding, DG1 order/identities, `ElementBlockInverse`, plex DSA incl. voids; serial and -n 2/4 (index of checks in its header) |
+| `verify_curvedk` | Exact circles and the Q1 basis: areas, the affine operator again, `(V A)^T = P (V A) P`, exactness, order, thick quads; serial and -n 2/4 |
 | `verify_cgk` | CG-SUPG element tables, constant exactness, second order, two slab benchmarks, CG DSA; serial and -n 2/4 |
 | `problems/`, `problems/materials/` | The JSON problem files the recipes name, and shared materials files |
-| `meshes/` | Three Gmsh 2.2 `.msh` files, named by problem files and read by `verify_plexk`/`verify_cgk` |
+| `meshes/` | Gmsh 2.2 `.msh` files, named by problem files and read by `verify_plexk`/`verify_cgk`/`verify_curvedk`; `make_curved_meshes.py` writes the two `*_quad.msh` |
 | `baselines/` | 24 reference `-ksp_monitor` logs, 1D only; `make baselines` overwrites them |
 | `Makefile` | Literal recipes with pinned `-ksp_max_it`: `run_check`, `run_tests_short_*`, `run_tests_*`, `capture_baselines` |
 
@@ -116,7 +118,7 @@ current. The long-form design is `docs/architecture.md`.
 | `-matfree_removal` | Removal applied matrix-free; the assembled matrix is streaming only, assembled once | Refused on cg_supg and with `-diag_scale` |
 | `-precon_ref_shift` | Per-bin pmats `L + alpha * D_ref` (`RefShiftPmats`) | Needs `-matfree_removal`; refused on cg_supg |
 | `-precon_ref_k <k>` | Shifted bins per support class; 0/unset = default rule | Needs `-precon_ref_shift` |
-| `-precon_dsa` | Add the DSA stage (composite index 2) | Refused with `-diag_scale` |
+| `-precon_dsa` | Add the DSA stage (composite index 2) | Refused with `-diag_scale`, and on circles or the Q1 basis |
 | `-dsa_consistent_d`, `-dsa_consistent_d_power` | Blend upwind numerical diffusion into D (on by default, p = 1.5) | Structured and DG0 only |
 | `-dsa_mip_penalty` | DG1 interior-penalty constant (4) | DG1 only |
 | `-dsa_void_sigma_t`, `-dsa_void_bridge`, `-dsa_void_d` | Void threshold (0), bridge (default) vs mask, fixed void D | CG never masks |

@@ -71,6 +71,12 @@ through its discretisation-consistent D; the DG1 penalty constant is
 axis-aligned: a mesh file can only reflect on the straight x/y/z parts of its
 boundary.
 
+On 2D quads DG1 has a second basis, `"basis": "q1"`: 4 unknowns a cell instead of 3, and
+the one that stays accurate when quads are many mean free paths thick and highly
+scattering, where P1 locks. And round boundaries or interfaces can be exact circles
+rather than polygons, with `"circles"` and `"refine"` on a coarse quad file. Neither has a
+DSA yet. Both are in `docs/problem_files.md`, "The Q1 basis" and "Exact circles".
+
 The third choice on an unstructured mesh is `"discretisation": "cg_supg"`:
 continuous Galerkin at the vertices with consistent SUPG (Wang's SAAF-tau) -
 **second order** with ONE unknown per vertex and ordinate, so on the same mesh

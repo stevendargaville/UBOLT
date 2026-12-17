@@ -147,6 +147,41 @@ private:
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// Streaming on UnstructuredDG's quadrature geometry (exactly curved cells, the
+// Q1 basis; disc.uses_quadrature()), either order. The weak form of
+// StreamingTermDG1 with the upwind choice made at every face point: with
+// s_q = Omega_a . (w n / V)_q,
+//   sum_f sum_q [max(s_q, 0) phi_i phi_j psi_j + min(s_q, 0) phi_i phi^up_j psi^up_j]
+//      - Omega_a . (1/V) int grad phi_i phi_j psi_j
+// so one face can write both its own-cell block and its face slots, where
+// Omega_a . n changes sign along an arc. Slot convention as StreamingTermDG1
+class PETSC_VISIBILITY_PUBLIC StreamingTermDGQuadrature : public OperatorTerm {
+public:
+   PetscErrorCode create(const PhaseSpace &ps, const UnstructuredDG &disc);
+
+   PetscBool assembled() const override { return PETSC_TRUE; }
+   PetscErrorCode assemble_add(const PetscScalarKokkosView &coo_v_d) const override;
+
+   PetscBool has_diagonal() const override { return PETSC_TRUE; }
+   PetscErrorCode add_diagonal(Vec d) const override;
+
+private:
+   PetscInt n_angles_ = 0;
+   PetscInt n_basis_ = 0;
+   PetscInt n_quad_ = 0;
+   PetscInt local_rows_ = 0;
+   PetscScalarKokkosView omega_d_;
+   PetscIntKokkosView cell_face_offset_d_;
+   PetscScalarKokkosView face_quad_n_d_;
+   PetscScalarKokkosView face_quad_own_d_;
+   PetscScalarKokkosView face_quad_up_d_;
+   PetscScalarKokkosView volume_grad_d_;
+   CooPattern pattern_;
+   BoundaryInfo boundary_;
+};
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 // Removal: sigma_t psi, a pure diagonal contribution
 //
 // Nothing here is dimension-specific - it writes the diagonal slot and skips

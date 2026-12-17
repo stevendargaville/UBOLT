@@ -177,6 +177,23 @@ the identity and removal, scatter and source stay per node; the source lands on 
 only, and the scalar flux written out is the cell average (the driver adds the slope as
 `scalar_flux_grad_*` fields via `scalar_flux_gradient`). Ghost-flux only.
 
+**`UnstructuredDG`, quadrature geometry** (`uses_quadrature()`: a mesh with circles, or
+the Q1 basis; 2D quads). Each coarse cell is a `PatchMap2D`, a biquadratic rational Bezier
+patch whose circular edges are the circle itself; a fine cell is a square `2^-refine` wide
+of its patch's parameters. `LabelPatches` builds the patches on the coarse mesh and labels
+the cells, refinement and distribution carry the label down, and `locate_patch_cells` pulls
+the straight-sided vertices back through the patch's bilinear map (uniform refinement is
+bisection there) and then moves them onto the true geometry. The mesh never stores a curve.
+Every integral is a Gauss rule through that map (`src/unstructured_dg_quadk`): 3 points a
+direction on straight cells (exact), 8 on curved ones, 16 if unrefined. The basis is
+orthonormalised per cell, 1 first, so the mass matrix is still the identity. What changes
+for the streaming term (`StreamingTermDGQuadrature`) is that `Omega . n` varies along an
+arc: the upwind choice is made per quadrature POINT, one face can write both its own-cell
+block and its face slots, and the two cells of a face can each be upwind of the other. The
+face slots existed for every (face, angle) already; more of them are live. Both sides use
+the same points, so the scheme conserves exactly, and `(V A)^T = P (V A) P` holds to
+quadrature accuracy. No DSA: `dsa_plexk`'s operators are written for straight faces and P1.
+
 **`UnstructuredCG`.** Continuous P1 (triangles/tets) or Q1 (quads/hexes) at the
 vertices with CONSISTENT SUPG: the whole residual is tested with `v + tau Omega . grad
 v`, which is Wang's SAAF-tau written from the first-order side, `tau = min(1 / sigma_t,
@@ -199,7 +216,7 @@ the backend and its streaming term share:
 |---|---|
 | `StructuredFD1D/2D/3D` | one upwind slot per axis in axis order (x, y, z), then the diagonal |
 | `UnstructuredDG` order 0 | one per face in CONE order, then the diagonal (`n_faces + 1`) |
-| `UnstructuredDG` order 1 | `n_basis` per face in cone order, then the own `n_basis`; the diagonal is own slot i |
+| `UnstructuredDG` order 1, or quadrature geometry | `n_basis` per face in cone order, then the own `n_basis`; the diagonal is own slot i |
 | `UnstructuredCG` | the star's other vertices in point order, one mirror slot per reflective axis at the vertex, then the diagonal |
 
 - The upwind neighbour per angle is fixed at preallocation from the sign of the cosine
