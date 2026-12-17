@@ -51,6 +51,11 @@ PetscErrorCode PatchMap2D::create(const PetscReal corner[4][2], const MeshCircle
       net[1][1][d] = 0.5 * (net[1][0][d] + net[1][2][d] + net[0][1][d] + net[2][1][d]) - \
          0.25 * (net[0][0][d] + net[2][0][d] + net[2][2][d] + net[0][2][d]);
    }
+   // With every weight positive the map has no pole. Only three or more nearly
+   // half-circle edges on one cell get here
+   PetscCheck(net[1][1][2] > 0.0, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "the arcs on the edges of the cell with a " \
+      "corner at (%g, %g) are too long together to map it - refine the coarse mesh there", (double)corner[0][0], \
+      (double)corner[0][1]);
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }

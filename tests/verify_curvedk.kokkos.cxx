@@ -34,7 +34,8 @@
 //     data; each cell once, its points in VTK's order, the circle's on it. The
 //     structured backends' .vts and .vtr: every cell's value in its own place
 //  9. Error paths: circles no edge lies on, the Q basis on triangles, a
-//     reflective arc, and the affine streaming term on quadrature geometry
+//     reflective arc, the affine streaming term on quadrature geometry, a cell
+//     with three nearly half-circle edges, and files that cannot be written
 //
 // Run from tests/ (the meshes are read from meshes/):
 // make build_tests && ./verify_curvedk
@@ -45,6 +46,8 @@
 #include <petscdmda.h>
 #include <petscdmplex.h>
 #include "pflare.h"
+#include <unistd.h>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -1126,7 +1129,7 @@ static PetscErrorCode CheckVTU(PetscBool *ok)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Check 8. What must be refused, with the error printing silenced
+// Check 9. What must be refused, with the error printing silenced
 static PetscErrorCode CheckErrorPaths(PetscBool *ok)
 {
    PetscFunctionBeginUser;
@@ -1159,6 +1162,53 @@ static PetscErrorCode CheckErrorPaths(PetscBool *ok)
       const PetscBool refused = (PetscBool)(ierr != PETSC_SUCCESS);
       if (!refused) *ok = PETSC_FALSE;
       PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Refused, %s: %s\n", what[path], refused ? "yes" : "no FAILED"));
+      PetscCall(disc.destroy());
+   }
+
+   // A cell with three 157 degree arcs, whose map would have a pole
+   {
+      const PetscReal corner[4][2] = {{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}};
+      const PetscReal radius = PetscSqrtReal(0.26);
+      const MeshCircle arc[3] = {{{0.5, 0.1}, radius}, {{0.9, 0.5}, radius}, {{0.5, 0.9}, radius}};
+      const MeshCircle *const edge[4] = {&arc[0], &arc[1], &arc[2], nullptr};
+      PatchMap2D patch;
+      PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+      const PetscErrorCode ierr = patch.create(corner, edge);
+      PetscCall(PetscPopErrorHandler());
+      const PetscBool refused = (PetscBool)(ierr != PETSC_SUCCESS);
+      if (!refused) *ok = PETSC_FALSE;
+      PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Refused, a cell with three nearly half-circle edges: %s\n", \
+         refused ? "yes" : "no FAILED"));
+   }
+
+   // A file that cannot be opened and one that cannot be written (/dev/full,
+   // behind a link, takes the open and fails the write; where there is none the
+   // open fails): a write error on EVERY rank, and no rank left waiting
+   {
+      static const char *file[2] = {"no_such_directory/flux.vtu", "verify_curvedk_full.vtu"};
+      PetscMPIInt rank;
+      SNQuadrature2D quad;
+      PhaseSpace ps;
+      UnstructuredDG disc;
+      PetscCall(quad.create(2));
+      PetscCall(disc.create_mesh(PETSC_COMM_WORLD, MakeMesh(MeshKind::ANNULUS, 2)));
+      PetscCall(ps.create(PETSC_COMM_WORLD, disc.n_global_cells(), quad.n_angles()));
+      PetscCall(disc.create(ps, quad, BCSpec(), 1, DGBasis::Q));
+      PetscCallMPI(MPI_Comm_rank(PETSC_COMM_WORLD, &rank));
+      if (rank == 0) {
+         std::remove(file[1]);
+         PetscCheck(symlink("/dev/full", file[1]) == 0, PETSC_COMM_SELF, PETSC_ERR_FILE_OPEN, "could not link %s", file[1]);
+      }
+      for (PetscInt i = 0; i < 2; i++) {
+         PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+         int refused = UboltWritePointFieldsVTU(disc, 0, nullptr, 0, nullptr, file[i]) == PETSC_ERR_FILE_WRITE;
+         PetscCall(PetscPopErrorHandler());
+         PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, &refused, 1, MPI_INT, MPI_MIN, PETSC_COMM_WORLD));
+         if (!refused) *ok = PETSC_FALSE;
+         PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Refused on every rank, writing %s: %s\n", file[i], \
+            refused ? "yes" : "no FAILED"));
+      }
+      if (rank == 0) std::remove(file[1]);
       PetscCall(disc.destroy());
    }
 

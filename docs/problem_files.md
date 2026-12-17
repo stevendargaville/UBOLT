@@ -368,8 +368,8 @@ its vertices on the circles:
 - An edge that crosses the inside of a circle between two points on it would be
   bent too: keep such chords out of the coarse mesh (put a smaller square inside a
   disc, as `tests/meshes/disc_in_square_quad.msh` does).
-- One edge spans at most about 170 degrees, and a cell the arc folds over is an
-  error: refine the coarse mesh there.
+- One edge spans at most about 170 degrees, and a cell the arc folds over, or
+  one with three or more edges that are nearly half circles, is an error: refine the coarse mesh there.
 - A circle that no edge lies on is an error. A reflective face must still be
   straight and axis-aligned.
 - Painting is by the true cell centroid; `"cell_sets"` is the sure way to fill a disc.

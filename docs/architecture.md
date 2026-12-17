@@ -137,7 +137,8 @@ backend. The ghost inflow is summed in ascending axis order from 0.0 and the cen
 `(idx + 0.5) * h`. `StructuredFD1D` keeps its own loops and its own `CheckDALayout`. A
 BCSpec id outside a structured box's `1 .. 2 dim` faces is an error, as an unseen "Face
 Sets" value is on the plex backends. Materials: `paint_intervals` (1D), `paint_boxes`
-(2D/3D).
+(2D/3D). The DMDA carries no coordinates (it did before Dec 2026): code that wants them calls
+`DMDASetUniformCoordinates` on `dm()` itself, and the output writer works from `h`.
 
 ### Plex backends
 

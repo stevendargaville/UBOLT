@@ -9,6 +9,7 @@
 #include <petscdmplex.h>
 #include <petscviewer.h>
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -55,28 +56,39 @@ static PetscErrorCode WriteVTKXML(MPI_Comm comm, const std::string &type, const 
    for (size_t a = 0; a < n_arrays; a++) n_bytes[a] = arrays[a].n_bytes;
    PetscCallMPI(MPI_Allgather(n_bytes.data(), (PetscMPIInt)n_arrays, MPIU_INT64, all_bytes.data(), (PetscMPIInt)n_arrays, MPIU_INT64, own));
 
-   PetscCall(PetscFOpen(own, filename, "wb", &fp));
-   PetscCall(PetscFPrintf(own, fp, "<?xml version=\"1.0\"?>\n<VTKFile type=\"%s\" version=\"0.1\" byte_order=\"%s\" " \
-      "header_type=\"UInt64\">\n  <%s>\n", type.c_str(), PetscBinaryBigEndian() ? "BigEndian" : "LittleEndian", grid.c_str()));
+   // The same on every rank; only rank 0 writes it
+   std::string header = "<?xml version=\"1.0\"?>\n<VTKFile type=\"" + type + "\" version=\"0.1\" byte_order=\"" + \
+      (PetscBinaryBigEndian() ? "BigEndian" : "LittleEndian") + "\" header_type=\"UInt64\">\n  <" + grid + ">\n";
    PetscInt64 at = 0;
    for (PetscMPIInt r = 0; r < size; r++) {
       const char *r_piece = &pieces[PIECE_LEN * (size_t)r];
       if (!r_piece[0]) continue;
-      PetscCall(PetscFPrintf(own, fp, "    <Piece %s>\n", r_piece));
+      header += std::string("    <Piece ") + r_piece + ">\n";
       for (size_t a = 0; a < n_arrays; a++) {
          const std::string section = arrays[a].section;
-         if (a == 0 || section != arrays[a - 1].section) PetscCall(PetscFPrintf(own, fp, "      <%s>\n", section.c_str()));
-         PetscCall(PetscFPrintf(own, fp, "        <DataArray type=\"%s\" Name=\"%s\" NumberOfComponents=\"%d\" " \
-            "format=\"appended\" offset=\"%" PetscInt64_FMT "\" />\n", arrays[a].type, arrays[a].name.c_str(), \
-            arrays[a].n_components, at));
+         if (a == 0 || section != arrays[a - 1].section) header += "      <" + section + ">\n";
+         header += std::string("        <DataArray type=\"") + arrays[a].type + "\" Name=\"" + arrays[a].name + \
+            "\" NumberOfComponents=\"" + std::to_string(arrays[a].n_components) + "\" format=\"appended\" offset=\"" + \
+            std::to_string(at) + "\" />\n";
          at += (PetscInt64)sizeof(PetscInt64) + all_bytes[n_arrays * (size_t)r + a];
-         if (a + 1 == n_arrays || section != arrays[a + 1].section) PetscCall(PetscFPrintf(own, fp, "      </%s>\n", section.c_str()));
+         if (a + 1 == n_arrays || section != arrays[a + 1].section) header += "      </" + section + ">\n";
       }
-      PetscCall(PetscFPrintf(own, fp, "    </Piece>\n"));
+      header += "    </Piece>\n";
    }
-   PetscCall(PetscFPrintf(own, fp, "  </%s>\n  <AppendedData encoding=\"raw\">\n_", type.c_str()));
+   header += "  </" + type + ">\n  <AppendedData encoding=\"raw\">\n_";
 
-   // Rank 0 receives everyone's arrays, in file order, and writes
+   // Rank 0 receives everyone's arrays, in file order, and writes. A write that
+   // fails (a full disk, a path that cannot be opened) must not leave the loop:
+   // the other ranks are sending. It is every rank's error at the end
+   int written = 1;
+   auto write = [&](const void *data, size_t n) {
+      if (written && fwrite(data, 1, n, fp) != n) written = 0;
+   };
+   if (rank == 0) {
+      fp = fopen(filename, "wb");
+      if (!fp) written = 0;
+      write(header.data(), header.size());
+   }
    for (PetscMPIInt r = 0; r < size; r++) {
       if (!pieces[PIECE_LEN * (size_t)r]) continue;
       for (size_t a = 0; a < n_arrays; a++) {
@@ -90,13 +102,19 @@ static PetscErrorCode WriteVTKXML(MPI_Comm comm, const std::string &type, const 
             PetscCallMPI(MPIU_Recv(received.data(), (MPIU_Count)n, MPI_BYTE, r, TAG, own, MPI_STATUS_IGNORE));
             data = received.data();
          }
-         PetscCheck(fwrite(&n, sizeof(n), 1, fp) == 1 && fwrite(data, 1, (size_t)n, fp) == (size_t)n, PETSC_COMM_SELF, \
-            PETSC_ERR_FILE_WRITE, "could not write %s", filename);
+         write(&n, sizeof(n));
+         write(data, (size_t)n);
       }
    }
-   PetscCall(PetscFPrintf(own, fp, "\n  </AppendedData>\n</VTKFile>\n"));
-   PetscCall(PetscFClose(own, fp));
+   if (rank == 0) {
+      const std::string footer = "\n  </AppendedData>\n</VTKFile>\n";
+      write(footer.data(), footer.size());
+      // What is still buffered is written here
+      if (fp && fclose(fp) != 0) written = 0;
+   }
+   PetscCallMPI(MPI_Bcast(&written, 1, MPI_INT, 0, own));
    PetscCallMPI(MPI_Comm_free(&own));
+   PetscCheck(written, comm, PETSC_ERR_FILE_WRITE, "could not write %s", filename);
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }

@@ -534,7 +534,8 @@ gives zero (to 1e-12: the inner GAMG's aggregates can straddle the void).
    order), and the circle's points are on it. The structured backends in 1D, 2D and 3D, `.vts` and
    `.vtr`: the cells fill the box, each with its own value.
 9. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
-   streaming term on this geometry.
+   streaming term on this geometry, a cell with three nearly half-circle edges, and a file that cannot be
+   opened or written, which has to be an error on every rank.
 
 ## CG-SUPG verification
 The CG-SUPG backend (`UnstructuredCG` + `terms_cg.hpp`, Phase 6b) is checked by

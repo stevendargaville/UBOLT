@@ -816,7 +816,7 @@ PetscErrorCode UnstructuredDG::build_dg1_geometry(std::vector<PetscScalar> &face
       for (PetscInt kf = cell_face_offset_h_[k]; kf < cell_face_offset_h_[k + 1]; kf++) {
 
          const PetscInt f = cone[kf - cell_face_offset_h_[k]];
-         PetscReal fvm_area = 0.0, fref[3] = {0.0, 0.0, 0.0}, area = 0.0, xf[3], Cf[9];
+         PetscReal fvm_area = 0.0, fref[3] = {0.0, 0.0, 0.0}, area = 0.0, xf[3] = {0.0}, Cf[9] = {0.0};
          PetscCall(DMPlexComputeCellGeometryFVM(dm_, f, &fvm_area, fref, NULL));
          PetscCall(FaceMoments(dm_, csec, coords, dim, f, fref, &area, xf, Cf));
          if (!(PetscAbsReal(area - fvm_area) <= 1e-8 * fvm_area)) PetscCall(RecordFailure(failed, message, len, \
