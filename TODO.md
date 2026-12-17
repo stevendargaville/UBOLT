@@ -102,6 +102,9 @@ verbatim; "Where the notes live" at the end maps the names code comments use ont
 
 ### Landed, newest first
 One line each; the full item is in docs/dev/history.md under the phase named.
+- 2026-12-16 Output files hold the discrete solution itself: P1 and Q1 inside each cell, exact circles drawn
+  curved, the structured backends as cells rather than points half a cell off. No history entry:
+  docs/architecture.md ("Output") is the full item.
 - 2026-12-16 The plex DSA extended to exact circles and the Q1 basis, where `-precon_dsa` was refused: thick
   box 43 -> 15. No history entry: docs/dsa.md ("Curved cells and the Q1 basis") is the full item.
 - 2026-12-16 Exactly circular cells and the Q1 basis on the DG backend (2D quads): thick pure-scattering box

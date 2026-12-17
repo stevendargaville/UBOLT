@@ -174,8 +174,8 @@ neighbour's slot. On a uniform quad/hex box that is the structured stencil to ro
 linear, orthonormal in `(1/V) int_c phi_i phi_j` via the Cholesky factor of the cell's
 second moments from a fan of simplices (exact for planar faces). So the mass matrix is
 the identity and removal, scatter and source stay per node; the source lands on basis 0
-only, and the scalar flux written out is the cell average (the driver adds the slope as
-`scalar_flux_grad_*` fields via `scalar_flux_gradient`). Ghost-flux only.
+only. The scalar flux written out is the whole linear function in each cell (the driver
+adds its slope as `scalar_flux_grad_*` cell fields via `scalar_flux_gradient`). Ghost-flux only.
 
 **`UnstructuredDG`, quadrature geometry** (`uses_quadrature()`: a mesh with circles, or
 the Q1 basis; 2D quads). Each coarse cell is a `PatchMap2D`, a biquadratic rational Bezier
@@ -572,9 +572,20 @@ form; `KSPSetFromOptions` runs last), RIGHT preconditioned:
 ## Output
 
 `UboltWriteScalarFluxVTK(ps, disc, quad, psi, n_extra, extra, filename)` integrates with
-`UboltAngularIntegral` onto a dof-1 twin of the backend's DM and lets PETSc's VTK viewer
-gather and write: `.vts`/`.vtr` on a DMDA, `.vtu` on a DMPlex (owned cells only; on CG
-the flux is point data, `scalar_flux.nodal`). Extra fields are `UboltCellField`s, one
-value per material entry; the driver writes `sigma_t`, `source` (via
-`UboltFillCellSource`) and, at DG1, `scalar_flux_grad_*`. `ProblemSpec::check_flux_vtk`
-validates the extension for the backend before the solve.
+`UboltAngularIntegral` and writes the discrete solution itself:
+
+| Discretisation | File | `scalar_flux` |
+|---|---|---|
+| Structured | `.vts`/`.vtr`, the box's own cells | cell data: one constant per cell |
+| DG0 | `.vtu` | cell data |
+| DG1, P1 or Q1 | `.vtu`, every cell with points of its own (`UnstructuredDG::output_cells`) | point data: the in-cell variation and the jumps |
+| CG-SUPG | `.vtu`, shared vertices | point data, `scalar_flux.nodal` |
+
+Quadrature geometry is drawn as 9-point (biquadratic) quads, so arcs are parabolas through
+three points on the circle, at DG0 too. PETSc's viewer writes the straight-sided DG0 and the CG
+files (owned cells only); the rest need values it has no room for, so `src/flux_outputk`
+writes those. Extra fields are `UboltCellField`s, one value per material entry; the driver
+writes `sigma_t`, `source` (via `UboltFillCellSource`) and, at DG1, `scalar_flux_grad_*`.
+Fields that are not a plain scalar flux go through `UboltWritePointFieldsVTU`,
+which takes values at the points. `ProblemSpec::check_flux_vtk` validates the extension
+for the backend before the solve.

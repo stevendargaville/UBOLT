@@ -92,7 +92,7 @@ current. The long-form design is `docs/architecture.md`.
 | `block_inverse.hpp` | `ElementBlockInverse` | Inverse (cell, angle) n_basis blocks off the device CSR; the removal stage and `-precon_block_scale` |
 | `ref_shift.hpp` | `RefShiftPmats` | k pmats `L + alpha * D_ref` per void-support class; the driver keeps one solver per bin |
 | `dsa.hpp` | `DSAPrecon` | Caller-owned, `set_group()` per group; operators in `src/dsa_structuredk`, `dsa_plexk` (DG0+DG1), `dsa_cgk` behind private `DSAOperator` (`src/dsa_operatork.hpp`) |
-| `flux_output.hpp` | `UboltWriteScalarFluxVTK`, `UboltWriteScalarFluxVTKFromPhi`, `UboltCellField` | One writer for every backend: `.vts`/`.vtr` on a DMDA, `.vtu` on a plex (CG writes point data); `FromPhi` takes an integrated (local_nodes, 1) flux |
+| `flux_output.hpp` | `UboltWriteScalarFluxVTK`, `UboltWriteScalarFluxVTKFromPhi`, `UboltWritePointFieldsVTU`, `UboltCellField` | One writer for every backend, always the discrete solution itself: cell data on structured (`.vts`/`.vtr`) and DG0, point data on DG1 (P1/Q1, each cell its own points) and CG (`.vtu`); `FromPhi` takes an integrated (local_nodes, 1) flux |
 | `types.hpp` | Every Kokkos view typedef | Include first: it pulls in `petscvec_kokkos.hpp` |
 | `ubolt.hpp` | Umbrella header | Include before `<petscksp.h>` and friends |
 
@@ -103,7 +103,7 @@ current. The long-form design is `docs/architecture.md`.
 | `verify_quadraturek` | The generated quadrature sets against their defining moment conditions |
 | `verify_2dk`, `verify_3dk` | Structured discretisation: pure-streaming closed form, shell vs reference matrix, library rhs, `A^T = P A P` under ghost-flux |
 | `verify_plexk` | DG0 plex vs its structured twin to rounding, DG1 order/identities, `ElementBlockInverse`, plex DSA incl. voids; serial and -n 2/4 (index of checks in its header) |
-| `verify_curvedk` | Exact circles and the Q1 basis: areas, the affine operator again, `(V A)^T = P (V A) P`, exactness, order, thick quads, the DSA matrix; serial and -n 2/4 |
+| `verify_curvedk` | Exact circles and the Q1 basis: areas, the affine operator again, `(V A)^T = P (V A) P`, exactness, order, thick quads, the DSA matrix, and the output files of the structured and DG backends read back; serial and -n 2/4 |
 | `verify_cgk` | CG-SUPG element tables, constant exactness, second order, two slab benchmarks, CG DSA; serial and -n 2/4 |
 | `problems/`, `problems/materials/` | The JSON problem files the recipes name, and shared materials files |
 | `meshes/` | Gmsh 2.2 `.msh` files, named by problem files and read by `verify_plexk`/`verify_cgk`/`verify_curvedk`; `make_curved_meshes.py` writes the two `*_quad.msh` |

@@ -527,7 +527,13 @@ gives zero (to 1e-12: the inner GAMG's aggregates can straddle the void).
    linear field, so there `v^T D u` is compared with `int D grad u . grad v + sigma_a u v`
    for two smooth functions: order 2.01 (min 1.8) on 128 -> 512 cells. That check gives
    the DSA natural (reflective) boundaries: a vacuum face's terms are not in that integral.
-8. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
+8. **The output files hold the solution**, read back from the file on rank 0. P1 (affine 2D
+   quads, triangles and hexes, and circles) and Q1 on a box give a linear field at every point
+   (<= 3e-15); Q1 on the annulus a smooth field at second order (2.01); DG0 there is cell data.
+   Each cell is there once, the cells' area is the domain's (so the points are in VTK's
+   order), and the circle's points are on it. The structured backends in 1D, 2D and 3D, `.vts` and
+   `.vtr`: the cells fill the box, each with its own value.
+9. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
    streaming term on this geometry.
 
 ## CG-SUPG verification

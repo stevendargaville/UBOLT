@@ -139,6 +139,14 @@ public:
    // area) and basis values (n_basis per). Evaluated on demand, host only
    PetscErrorCode cell_quadrature(PetscInt k, std::vector<PetscReal> &x, std::vector<PetscReal> &w, \
       std::vector<PetscReal> &value) const;
+   // Every local cell as a VTK cell with points of its own, for output: its VTK
+   // type, where its points start (local_cells + 1 entries), the points (3 per)
+   // and the basis there (n_basis per), so a field sum_i u(c, i) phi_i is shown
+   // as it is, jumps between cells included. An affine cell has its vertices; a
+   // quadrature-geometry one 9 points of its exact map (VTK's biquadratic quad:
+   // an arc edge is a parabola through three points ON the circle). Host only
+   PetscErrorCode output_cells(std::vector<PetscInt> &type, std::vector<PetscInt> &offset, std::vector<PetscReal> &x, \
+      std::vector<PetscReal> &value) const;
    // What a diffusion operator needs beyond the above (DSAPrecon's interior
    // penalty form), evaluated on demand, host only:
    //  stiffness:   ((c * nb + i) * nb + j), (1/V) int grad phi_i . grad phi_j
@@ -194,10 +202,10 @@ public:
    // DG1: the gradient of the scalar flux in each owned cell (its cell mean on
    // the Q basis, whose gradient varies), axis by axis -
    // grad[d](c) = sum_i phi(c, i) grad phi_i[d], phi the angular integral of
-   // psi per node. With the cell average (what UboltWriteScalarFluxVTK writes)
-   // and the centroid it is the whole linear solution:
-   // phi(x) = average + grad . (x - x_c). Output-time only: allocates a
-   // scratch and dimension() views sized local_cells. Errors at order 0
+   // psi per node. With the cell average (basis 0) and the centroid it is the
+   // whole linear solution: phi(x) = average + grad . (x - x_c). Output-time
+   // only: allocates a scratch and dimension() views sized local_cells. Errors
+   // at order 0
    PetscErrorCode scalar_flux_gradient(Vec psi, const AngularQuadrature &quad, \
       std::vector<PetscScalarKokkosView> &grad) const;
    // The same from a scalar flux already integrated, (local_nodes, 1) - what

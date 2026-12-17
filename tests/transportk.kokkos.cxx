@@ -1258,8 +1258,8 @@ int main(int argc, char **args) {
 
             PetscCall(UboltFillCellSource(spec.materials, be.mat_id_d, g, cell_source_d));
             std::vector<UboltCellField> extra = {{"sigma_t", xs.sigma_t(g)}, {"source", cell_source_d}};
-            // DG1: scalar_flux is the cell average, so the slope rides along
-            // and the file carries the whole linear solution
+            // DG1: scalar_flux is the whole solution in each cell; its slope
+            // rides along as per-cell fields
             std::vector<PetscScalarKokkosView> grad;
             if (spec.backend == BackendKind::UNSTRUCTURED_DG && spec.order == 1) {
                static const char *grad_names[3] = {"scalar_flux_grad_x", "scalar_flux_grad_y", "scalar_flux_grad_z"};

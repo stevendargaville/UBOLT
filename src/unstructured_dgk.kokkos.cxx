@@ -921,3 +921,90 @@ PetscErrorCode UnstructuredDG::scalar_flux_gradient_from_phi(const PetscScalar2D
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+PetscErrorCode UnstructuredDG::output_cells(std::vector<PetscInt> &type, std::vector<PetscInt> &offset, \
+   std::vector<PetscReal> &x, std::vector<PetscReal> &value) const
+{
+   // VTK's own numbers for its cell types
+   constexpr PetscInt VTK_TRI = 5, VTK_QUAD = 9, VTK_TET = 10, VTK_HEX = 12, VTK_PRISM = 13, VTK_PYR = 14, \
+      VTK_BIQUADRATIC = 28;
+   const PetscInt nb = n_basis_, local_cells = (PetscInt)paint_point_.size();
+
+   PetscFunctionBeginUser;
+
+   PetscCall(ps_.check_decomposed());
+   type.resize(local_cells);
+   offset.assign(1, 0);
+   x.clear();
+   value.clear();
+
+   if (quadrature_) {
+      // Corners anticlockwise, then the edges' middles from the first edge, then
+      // the middle of the cell
+      static const PetscReal uv[9][2] = {{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {0.5, 0.0}, {1.0, 0.5}, \
+         {0.5, 1.0}, {0.0, 0.5}, {0.5, 0.5}};
+      for (PetscInt k = 0; k < local_cells; k++) {
+         type[k] = VTK_BIQUADRATIC;
+         for (PetscInt p = 0; p < 9; p++) {
+            PetscReal xp[2], xu[2], xv[2], phi[MAX_NB], grad[MAX_NB][2];
+            eval_basis(paint_point_[k] - c_start_, uv[p], xp, xu, xv, phi, grad);
+            x.insert(x.end(), {xp[0], xp[1], 0.0});
+            value.insert(value.end(), phi, phi + nb);
+         }
+         offset.push_back(offset.back() + 9);
+      }
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   PetscSection csec = NULL;
+   Vec coords_vec = NULL;
+   const PetscScalar *coords = nullptr;
+   PetscInt v_start = 0, v_end = 0;
+   PetscCall(DMPlexGetDepthStratum(dm_, 0, &v_start, &v_end));
+   PetscCall(DMGetCoordinateSection(dm_, &csec));
+   PetscCall(DMGetCoordinatesLocal(dm_, &coords_vec));
+   PetscCall(VecGetArrayRead(coords_vec, &coords));
+   for (PetscInt k = 0; k < local_cells; k++) {
+      DMPolytopeType ct;
+      PetscInt *closure = nullptr, n_closure = 0, n = 0, vertex[8];
+      PetscCall(DMPlexGetCellType(dm_, paint_point_[k], &ct));
+      switch (ct) {
+      case DM_POLYTOPE_TRIANGLE: type[k] = VTK_TRI; break;
+      case DM_POLYTOPE_QUADRILATERAL: type[k] = VTK_QUAD; break;
+      case DM_POLYTOPE_TETRAHEDRON: type[k] = VTK_TET; break;
+      case DM_POLYTOPE_HEXAHEDRON: type[k] = VTK_HEX; break;
+      case DM_POLYTOPE_TRI_PRISM: type[k] = VTK_PRISM; break;
+      case DM_POLYTOPE_PYRAMID: type[k] = VTK_PYR; break;
+      default: SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "no VTK cell for a %s", DMPolytopeTypes[ct]);
+      }
+      PetscCall(DMPlexGetTransitiveClosure(dm_, paint_point_[k], PETSC_TRUE, &n_closure, &closure));
+      for (PetscInt i = 0; i < 2 * n_closure; i += 2) {
+         if (closure[i] < v_start || closure[i] >= v_end) continue;
+         PetscCheck(n < 8, PETSC_COMM_SELF, PETSC_ERR_PLIB, "a cell has more than 8 vertices");
+         vertex[n++] = closure[i];
+      }
+      PetscCall(DMPlexRestoreTransitiveClosure(dm_, paint_point_[k], PETSC_TRUE, &n_closure, &closure));
+      // Plex's vertex order to VTK's
+      PetscCall(DMPlexReorderCell(dm_, paint_point_[k], vertex));
+      for (PetscInt p = 0; p < n; p++) {
+         PetscReal xp[3] = {0.0, 0.0, 0.0};
+         PetscInt off = 0;
+         PetscCall(PetscSectionGetOffset(csec, vertex[p], &off));
+         for (PetscInt d = 0; d < dim_; d++) xp[d] = PetscRealPart(coords[off + d]);
+         x.insert(x.end(), xp, xp + 3);
+         // Linear with a zero mean, so zero at the centroid
+         value.push_back(1.0);
+         for (PetscInt i = 1; i < nb; i++) {
+            PetscReal phi = 0.0;
+            for (PetscInt d = 0; d < dim_; d++) phi += PetscRealPart(basis_grad_h_[(k * nb + i) * 3 + d]) * (xp[d] - centroid_h_[3 * k + d]);
+            value.push_back(phi);
+         }
+      }
+      offset.push_back(offset.back() + n);
+   }
+   PetscCall(VecRestoreArrayRead(coords_vec, &coords));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}

@@ -6,6 +6,9 @@
 #include "ubolt/discretisation.hpp"
 #include "ubolt/sn_quadrature.hpp"
 #include <petscvec.h>
+#include <vector>
+
+class UnstructuredDG;
 
 // One extra field to write alongside the scalar flux: a name and one value per
 // material entry - the local cells in the backends' local cell order, the
@@ -23,18 +26,19 @@ struct UboltCellField {
 // source), so a file can be read without going back to the problem definition
 // to find out what was solved
 //
-// With more than one spatial dof per cell (DG1) the scalar_flux field is the
-// CELL AVERAGE - basis 0 of the modal basis. The in-cell slope is not a
-// PhaseSpace concept, so a caller that wants it passes it as extra fields
-// (UnstructuredDG::scalar_flux_gradient, which the driver writes)
+// The file holds the discrete solution itself, whatever the discretisation:
+// - one constant per cell (the structured backends, DG0): cell data
+// - P1 or Q1 in each cell (DG1): point data, every cell with points of its own,
+//   so the in-cell variation and the jumps between cells are both in the file
+//   (see UnstructuredDG::output_cells). Merge the points in ParaView (Clean to
+//   Grid) before anything that needs one value per point, like a stream tracer
+// - continuous P1 or Q1 (CG-SUPG): point data on the shared vertices
+// Exactly curved cells are drawn curved, DG0 included
 //
-// The angular integral is UboltAngularIntegral - the same one the terms use -
-// and the result goes onto a dof-1 twin of the discretisation's DM, so PETSc's
-// own VTK viewer does the parallel gather and the writing. That makes the
-// filename extension pick the format, and the format is the mesh's:
-// - a DMDA backend (the structured ones) is a structured grid: .vts or .vtr.
-//   The twin is DMDACreateCompatibleDMDA, which also carries over the mesh
-//   coordinates the backend set
+// The angular integral is UboltAngularIntegral - the same one the terms use.
+// The filename extension picks the format, and the format is the mesh's:
+// - a DMDA backend (the structured ones) is a structured grid: .vts or .vtr,
+//   the box's own cells
 // - a DMPlex backend is an unstructured grid: .vtu. The twin is a DMClone
 //   with one dof per cell, and only OWNED cells are written (PETSc's VTU
 //   writer would otherwise write the overlap twice). On CG-SUPG the unknowns
@@ -57,5 +61,19 @@ PETSC_EXTERN PetscErrorCode UboltWriteScalarFluxVTK(const PhaseSpace &ps, \
 PETSC_EXTERN PetscErrorCode UboltWriteScalarFluxVTKFromPhi(const PhaseSpace &ps, \
    const Discretisation &disc, const PetscScalar2DKokkosView &scalar_flux_d, PetscInt n_extra, \
    const UboltCellField *extra, const char *filename);
+
+// A named field with one value per output point, host side, in the order
+// UnstructuredDG::output_cells lists them
+struct UboltPointField {
+   const char *name;
+   std::vector<PetscReal> values;
+};
+
+// Write point fields on a DG backend's own cells to a .vtu, plus any number of
+// per-cell fields, for a caller whose fields are not the plain scalar flux (a
+// ratio of moments, say, has to be evaluated at the points first). What UboltWriteScalarFluxVTK uses on DG1 and on curved cells.
+// Collective on the discretisation's communicator
+PETSC_EXTERN PetscErrorCode UboltWritePointFieldsVTU(const UnstructuredDG &disc, PetscInt n_point, \
+   const UboltPointField *point, PetscInt n_extra, const UboltCellField *extra, const char *filename);
 
 #endif

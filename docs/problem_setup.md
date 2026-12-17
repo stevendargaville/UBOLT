@@ -251,6 +251,12 @@ nothing behind) and opt in from the command line when you want to look:
 
 Multigroup writes `flux_g0.vts`, `flux_g1.vts`, ...
 
+`scalar_flux` is the solution itself: one value per cell on the structured and DG0
+backends, the P1 or Q1 function inside each cell at DG1 (neighbouring cells do not
+share points, so you see the jumps), values at the vertices on CG. Run ParaView's
+"Clean to Grid" on a DG1 file before a stream tracer or anything else that needs one
+value per point.
+
 Each file also carries the two group-dependent inputs that produced that
 flux, as fields on the same mesh: `sigma_t` and `source`, both per cell,
 straight out of what the regions painted. So the file says what was solved —

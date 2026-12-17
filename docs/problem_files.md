@@ -308,7 +308,8 @@ Per face, what the rows do is the structured rule transplanted:
 
 Output is `.vtu` (an unstructured grid), with the same `scalar_flux`,
 `sigma_t` and `source` cell fields as the structured files, plus a `Rank`
-cell field PETSc's writer always adds (which rank owned the cell).
+cell field (which rank owned the cell). With linear DG `scalar_flux` is point
+data instead: see below.
 
 #### Linear DG
 
@@ -330,10 +331,10 @@ What differs from DG0:
   axis only, so the DG0 caveats about composed partners at corners and a
   single-cell-wide direction between two reflective faces do not arise.
   Reflective faces must still be axis-aligned.
-- **`scalar_flux` in the output is the cell average**, and the slope rides
-  along as `scalar_flux_grad_x`, `_y` (and `_z`) cell fields: the flux at a
-  point x of a cell is `scalar_flux + grad . (x - x_c)`, x_c the cell's
-  centroid. A multigroup file writes them per group like the rest.
+- **`scalar_flux` in the output is the linear function itself**, as point data:
+  every cell has points of its own, so the jumps between cells show. The slope
+  rides along as `scalar_flux_grad_x`, `_y` (and `_z`) cell fields. A multigroup
+  file writes them per group like the rest.
 - the mesh's faces must be planar (every box, simplex and Gmsh mesh here is);
   a cell whose faces are not is an error when the backend builds the basis.
 
@@ -372,7 +373,8 @@ its vertices on the circles:
 - A circle that no edge lies on is an error. A reflective face must still be
   straight and axis-aligned.
 - Painting is by the true cell centroid; `"cell_sets"` is the sure way to fill a disc.
-- The `.vtu` draws straight-sided cells through the true vertices.
+- The `.vtu` has 9-point quads: each arc is drawn as a parabola through three points
+  on the circle. ParaView's "Nonlinear Subdivision Level" sets how finely it draws them.
 
 `tests/meshes/make_curved_meshes.py` writes the two coarse meshes the tests use.
 

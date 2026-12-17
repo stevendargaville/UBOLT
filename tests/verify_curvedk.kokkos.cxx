@@ -28,7 +28,12 @@
 //     on the box) leaving only absorption on the interior cells' rows; and Q1
 //     on the annulus, whose functions hold no linear field, gives the
 //     continuous bilinear form of two smooth functions at second order
-//  8. Error paths: circles no edge lies on, the Q basis on triangles, a
+//  8. The .vtu holds the discrete solution itself, read back from the file: a
+//     linear field at every point (P1 on the affine backend in 2D and 3D, on
+//     circles, and Q1 on a box), Q1 on the annulus at second order, DG0 as cell
+//     data; each cell once, its points in VTK's order, the circle's on it. The
+//     structured backends' .vts and .vtr: every cell's value in its own place
+//  9. Error paths: circles no edge lies on, the Q basis on triangles, a
 //     reflective arc, and the affine streaming term on quadrature geometry
 //
 // Run from tests/ (the meshes are read from meshes/):
@@ -37,9 +42,15 @@
 #include "ubolt/ubolt.hpp"
 #include "petsc_kokkos.hpp"
 #include <petscksp.h>
+#include <petscdmda.h>
 #include <petscdmplex.h>
 #include "pflare.h"
+#include <cstring>
 #include <functional>
+#include <map>
+#include <sstream>
+#include <string>
+#include <utility>
 #include <vector>
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -786,6 +797,335 @@ static PetscErrorCode CheckDSAForm(PetscBool *ok)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// Check 8
+// The arrays of a .vtu by name, all its pieces joined, every type as a double
+// (connectivity and offsets shifted to count through the pieces). Rank 0 only
+static PetscErrorCode ReadVTU(const char *filename, std::map<std::string, std::vector<double>> &arrays)
+{
+   PetscFunctionBeginUser;
+
+   FILE *fp = fopen(filename, "rb");
+   PetscCheck(fp, PETSC_COMM_SELF, PETSC_ERR_FILE_OPEN, "%s was not written", filename);
+   std::string text;
+   char buf[4096];
+   size_t n_read = 0;
+   while ((n_read = fread(buf, 1, sizeof(buf), fp)) > 0) text.append(buf, n_read);
+   fclose(fp);
+
+   const size_t data = text.find("<AppendedData encoding=\"raw\">\n_") + 31;
+   auto attribute = [&](size_t at, const std::string &name) -> std::string {
+      const size_t from = text.find(name + "=\"", at) + name.size() + 2;
+      return text.substr(from, text.find('"', from) - from);
+   };
+   double n_points = 0.0, piece_points = 0.0, n_conn = 0.0;
+   for (size_t at = text.find('<'); at < data; at = text.find('<', at + 1)) {
+      if (text.compare(at, 6, "<Piece") == 0) {
+         n_points += piece_points;
+         const std::string piece = text.substr(at, text.find('>', at) - at);
+         if (piece.find(" Extent=") != std::string::npos) {
+            std::istringstream extent(attribute(at, " Extent"));
+            for (double v; extent >> v;) arrays["Extent"].push_back(v);
+            continue;
+         }
+         piece_points = std::stod(attribute(at, "NumberOfPoints"));
+         n_conn = (double)arrays["connectivity"].size();
+      }
+      if (text.compare(at, 10, "<DataArray") != 0) continue;
+      const std::string name = attribute(at, "Name"), type = attribute(at, "type");
+      const size_t from = data + std::stoul(attribute(at, "offset"));
+      const size_t width = type == "Float64" ? 8 : (type == "Int32" ? 4 : 1);
+      PetscInt64 n_bytes = 0;
+      memcpy(&n_bytes, &text[from], 8);
+      const double shift = name == "connectivity" ? n_points : (name == "offsets" ? n_conn : 0.0);
+      for (size_t b = from + 8; b < from + 8 + (size_t)n_bytes; b += width) {
+         double v = 0.0;
+         int i = 0;
+         if (width == 8) memcpy(&v, &text[b], 8);
+         else if (width == 4) { memcpy(&i, &text[b], 4); v = i; }
+         else v = (unsigned char)text[b];
+         arrays[name].push_back(v + shift);
+      }
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscReal Linear(const PetscReal *x) { return 1.5 + 0.7 * x[0] - 0.4 * x[1] + 0.3 * x[2]; }
+
+// Write a known field, read it back: the largest error at the file's points.
+// `smooth` is a curved function, for an order, the linear one otherwise
+static PetscErrorCode VTUError(const PlexMeshSpec &mesh, PetscInt order, DGBasis basis, PetscBool smooth, \
+   PetscReal volume, PetscReal radius, PetscReal *err, PetscBool *ok)
+{
+   const PetscInt dim = mesh.dimension;
+   SNQuadrature2D quad_2d;
+   SNQuadrature3D quad_3d;
+   PhaseSpace ps;
+   UnstructuredDG disc;
+   char filename[64];
+   PetscMPIInt rank, size;
+
+   PetscFunctionBeginUser;
+
+   PetscCallMPI(MPI_Comm_rank(PETSC_COMM_WORLD, &rank));
+   PetscCallMPI(MPI_Comm_size(PETSC_COMM_WORLD, &size));
+   PetscCall(PetscSNPrintf(filename, sizeof(filename), "verify_curvedk_tmp_%d.vtu", (int)size));
+   if (dim == 2) PetscCall(quad_2d.create(2));
+   else PetscCall(quad_3d.create(2));
+   const AngularQuadrature &quad = dim == 2 ? (const AngularQuadrature &)quad_2d : (const AngularQuadrature &)quad_3d;
+   PetscCall(disc.create_mesh(PETSC_COMM_WORLD, mesh));
+   PetscCall(ps.create(PETSC_COMM_WORLD, disc.n_global_cells(), quad.n_angles()));
+   PetscCall(disc.create(ps, quad, BCSpec(), order, basis));
+   const PetscInt nb = ps.n_basis;
+   auto f = [&](const PetscReal *x) -> PetscReal { return smooth ? PetscSinReal(x[0]) * PetscCosReal(0.7 * x[1]) : Linear(x); };
+
+   // The field's coefficients: its L2 projection, or the one linear function
+   // with this gradient where the basis is linear with a known gradient
+   PetscScalar2DKokkosView phi_d("phi_d", ps.local_nodes(), 1);
+   auto phi_h = Kokkos::create_mirror_view(Kokkos::HostSpace(), phi_d);
+   if (disc.uses_quadrature()) {
+      Vec u;
+      const PetscScalar *a = nullptr;
+      PetscCall(VecCreateMPI(PETSC_COMM_WORLD, ps.local_nodes(), PETSC_DETERMINE, &u));
+      PetscCall(Project(disc, [&](const PetscReal *x) -> PetscReal {
+         const PetscReal x3[3] = {x[0], x[1], 0.0};
+         return f(x3);
+      }, u));
+      PetscCall(VecGetArrayRead(u, &a));
+      for (PetscInt i = 0; i < ps.local_nodes(); i++) phi_h(i, 0) = a[i];
+      PetscCall(VecRestoreArrayRead(u, &a));
+      PetscCall(VecDestroy(&u));
+   } else {
+      const PetscReal slope[3] = {0.7, -0.4, 0.3};
+      for (PetscInt c = 0; c < ps.local_cells; c++) {
+         PetscReal A[3][4] = {{0.0}};
+         for (PetscInt d = 0; d < dim; d++) {
+            for (PetscInt i = 0; i < dim; i++) A[d][i] = PetscRealPart(disc.basis_grad_host()[(c * nb + 1 + i) * 3 + d]);
+            A[d][3] = slope[d];
+         }
+         for (PetscInt i = 0; i < dim; i++) {
+            PetscInt p = i;
+            for (PetscInt r = i; r < dim; r++) p = PetscAbsReal(A[r][i]) > PetscAbsReal(A[p][i]) ? r : p;
+            for (PetscInt k = 0; k < 4; k++) std::swap(A[i][k], A[p][k]);
+            for (PetscInt r = 0; r < dim; r++) {
+               const PetscReal m = A[r][i] / A[i][i];
+               for (PetscInt k = 0; k < 4 && r != i; k++) A[r][k] -= m * A[i][k];
+            }
+         }
+         phi_h(c * nb, 0) = Linear(&disc.centroid_host()[3 * c]);
+         for (PetscInt i = 0; i < dim; i++) phi_h(c * nb + 1 + i, 0) = A[i][3] / A[i][i];
+      }
+   }
+   Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), phi_d, phi_h);
+   PetscScalarKokkosView cell_d("cell_d", ps.local_cells);
+   Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), cell_d, 2.5);
+   const UboltCellField extra = {"sigma_t", cell_d};
+   PetscCall(UboltWriteScalarFluxVTKFromPhi(ps, disc, phi_d, 1, &extra, filename));
+   PetscCallMPI(MPI_Barrier(PETSC_COMM_WORLD));
+
+   PetscReal out[4] = {0.0, 0.0, 0.0, 0.0};
+   if (rank == 0) {
+      std::map<std::string, std::vector<double>> file;
+      PetscCall(ReadVTU(filename, file));
+      remove(filename);
+      const std::vector<double> &x = file["Position"], &flux = file["scalar_flux"], &conn = file["connectivity"], \
+         &ends = file["offsets"];
+      const size_t n_cells = ends.size(), n_points = x.size() / 3;
+      PetscBool whole = (PetscBool)((PetscInt)n_cells == disc.n_global_cells() && file["sigma_t"].size() == n_cells && \
+         flux.size() == (nb == 1 ? n_cells : n_points) && conn.size() == n_points);
+      for (double v : file["sigma_t"]) whole = (PetscBool)(whole && v == 2.5);
+      PetscReal total = 0.0, off_circle = radius > 0.0 ? PETSC_MAX_REAL : 0.0;
+      for (size_t c = 0; c < n_cells && whole; c++) {
+         const size_t from = c == 0 ? 0 : (size_t)ends[c - 1], n = (size_t)ends[c] - from;
+         const size_t corners = n == 9 ? 4 : n;
+         auto X = [&](size_t k, PetscInt d) -> PetscReal { return x[3 * (size_t)conn[from + k] + d]; };
+         if (dim == 2) {
+            // By the corners, plus each edge's parabola past its chord
+            for (size_t k = 0; k < corners; k++) {
+               const size_t next = (k + 1) % corners;
+               total += 0.5 * (X(k, 0) * X(next, 1) - X(next, 0) * X(k, 1));
+               if (n != 9) continue;
+               const PetscReal dx = X(4 + k, 0) - 0.5 * (X(k, 0) + X(next, 0)), dy = X(4 + k, 1) - 0.5 * (X(k, 1) + X(next, 1));
+               total += 2.0 / 3.0 * (dx * (X(next, 1) - X(k, 1)) - dy * (X(next, 0) - X(k, 0)));
+            }
+         } else {
+            // A box's hexes: the edges from corner 0, in VTK's order
+            PetscReal e[3][3];
+            for (PetscInt d = 0; d < 3; d++) {
+               e[0][d] = X(1, d) - X(0, d);
+               e[1][d] = X(3, d) - X(0, d);
+               e[2][d] = X(4, d) - X(0, d);
+            }
+            total += e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + \
+               e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]);
+         }
+         PetscReal mean = 0.0;
+         for (size_t k = 0; k < n; k++) {
+            const size_t p = (size_t)conn[from + k];
+            mean += f(&x[3 * p]) / (PetscReal)n;
+            if (nb > 1) out[0] = PetscMax(out[0], PetscAbsReal(flux[p] - f(&x[3 * p])));
+            // The inner circle's points are the closest to its centre
+            if (radius > 0.0) off_circle = PetscMin(off_circle, PetscSqrtReal(x[3 * p] * x[3 * p] + x[3 * p + 1] * x[3 * p + 1]) - radius);
+         }
+         if (nb == 1) out[0] = PetscMax(out[0], PetscAbsReal(flux[c] - mean));
+      }
+      out[1] = whole ? 0.0 : 1.0;
+      out[2] = PetscAbsReal(total / volume - 1.0);
+      out[3] = PetscAbsReal(off_circle);
+   }
+   PetscCallMPI(MPI_Bcast(out, 4, MPIU_REAL, 0, PETSC_COMM_WORLD));
+   *err = out[0];
+   PetscCall(Report((PetscBool)(out[1] == 0.0), ok, "cells or values missing or repeated", out[1], 0.0));
+   // Parabolas for arcs: the area is theirs, not the circle's
+   const PetscReal tol = mesh.circles.empty() ? 1e-12 : 1e-3;
+   PetscCall(Report((PetscBool)(out[2] < tol), ok, "the drawn cells' area, relative", out[2], tol));
+   if (radius > 0.0) PetscCall(Report((PetscBool)(out[3] < 1e-13), ok, "the circle's points off it", out[3], 1e-13));
+   PetscCall(disc.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// A structured backend's file: each cell of the file, placed by its points, must
+// hold the value set on the mesh cell there, and the cells must fill the box
+static PetscErrorCode CheckStructuredFile(PetscInt dim, PetscBool rectilinear, PetscBool *ok)
+{
+   const PetscInt n[3] = {5, dim > 1 ? 4 : 1, dim > 2 ? 6 : 1};
+   const PetscReal length[3] = {1.0, 1.3, 0.7};
+   SNQuadrature quad_1d;
+   SNQuadrature2D quad_2d;
+   SNQuadrature3D quad_3d;
+   StructuredFD1D fd_1d;
+   StructuredFD2D fd_2d;
+   StructuredFD3D fd_3d;
+   PhaseSpace ps;
+   char filename[64];
+   PetscMPIInt rank, size;
+   PetscInt start[3], m[3];
+
+   PetscFunctionBeginUser;
+
+   PetscCallMPI(MPI_Comm_rank(PETSC_COMM_WORLD, &rank));
+   PetscCallMPI(MPI_Comm_size(PETSC_COMM_WORLD, &size));
+   PetscCall(PetscSNPrintf(filename, sizeof(filename), "verify_curvedk_tmp_%d.%s", (int)size, rectilinear ? "vtr" : "vts"));
+   PetscCall(quad_1d.create(2));
+   PetscCall(quad_2d.create(2));
+   PetscCall(quad_3d.create(2));
+   PetscCall(ps.create(PETSC_COMM_WORLD, n[0] * n[1] * n[2], dim == 1 ? quad_1d.n_angles() : (dim == 2 ? \
+      quad_2d.n_angles() : quad_3d.n_angles())));
+   if (dim == 1) PetscCall(fd_1d.create(PETSC_COMM_WORLD, ps, length[0], quad_1d));
+   else if (dim == 2) PetscCall(fd_2d.create(PETSC_COMM_WORLD, ps, n[0], n[1], length[0], length[1], quad_2d));
+   else PetscCall(fd_3d.create(PETSC_COMM_WORLD, ps, n[0], n[1], n[2], length[0], length[1], length[2], quad_3d));
+   const Discretisation &disc = dim == 1 ? (const Discretisation &)fd_1d : (dim == 2 ? (const Discretisation &)fd_2d : \
+      (const Discretisation &)fd_3d);
+
+   PetscScalar2DKokkosView phi_d("phi_d", ps.local_nodes(), 1);
+   auto phi_h = Kokkos::create_mirror_view(Kokkos::HostSpace(), phi_d);
+   PetscCall(DMDAGetCorners(disc.dm(), &start[0], &start[1], &start[2], &m[0], &m[1], &m[2]));
+   for (PetscInt c = 0; c < ps.local_cells; c++) {
+      const PetscInt at[3] = {c % m[0], (c / m[0]) % m[1], c / (m[0] * m[1])};
+      PetscReal x[3] = {0.0, 0.0, 0.0};
+      for (PetscInt d = 0; d < dim; d++) x[d] = ((PetscReal)(start[d] + at[d]) + 0.5) * length[d] / (PetscReal)n[d];
+      phi_h(c, 0) = Linear(x);
+   }
+   Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), phi_d, phi_h);
+   PetscCall(UboltWriteScalarFluxVTKFromPhi(ps, disc, phi_d, 0, NULL, filename));
+   PetscCallMPI(MPI_Barrier(PETSC_COMM_WORLD));
+
+   PetscReal out[3] = {0.0, 0.0, 0.0};
+   if (rank == 0) {
+      std::map<std::string, std::vector<double>> file;
+      PetscCall(ReadVTU(filename, file));
+      remove(filename);
+      const std::vector<double> &extent = file["Extent"], &flux = file["scalar_flux"];
+      size_t cell = 0, point = 0, along[3] = {0, 0, 0};
+      const std::vector<double> *axis[3] = {&file["x"], &file["y"], &file["z"]};
+      for (size_t e = 0; e < extent.size(); e += 6) {
+         PetscInt p[3];
+         for (PetscInt d = 0; d < 3; d++) p[d] = (PetscInt)(extent[e + 2 * d + 1] - extent[e + 2 * d]) + 1;
+         for (PetscInt c = 0; c < PetscMax(p[0] - 1, 1) * PetscMax(p[1] - 1, 1) * PetscMax(p[2] - 1, 1); c++, cell++) {
+            const PetscInt cx = p[0] - 1, cy = PetscMax(p[1] - 1, 1), i[3] = {c % cx, (c / cx) % cy, c / (cx * cy)};
+            PetscReal x[3] = {0.0, 0.0, 0.0}, volume = 1.0;
+            for (PetscInt d = 0; d < dim; d++) {
+               const PetscInt stride = d == 0 ? 1 : (d == 1 ? p[0] : p[0] * p[1]);
+               const size_t lo = point + (size_t)(i[0] + p[0] * (i[1] + p[1] * i[2]));
+               const PetscReal a = rectilinear ? (*axis[d])[along[d] + (size_t)i[d]] : file["Position"][3 * lo + d], \
+                  b = rectilinear ? (*axis[d])[along[d] + (size_t)i[d] + 1] : file["Position"][3 * (lo + (size_t)stride) + d];
+               x[d] = 0.5 * (a + b);
+               volume *= b - a;
+            }
+            if (cell < flux.size()) out[0] = PetscMax(out[0], PetscAbsReal(flux[cell] - Linear(x)));
+            out[1] += volume;
+         }
+         point += (size_t)(p[0] * p[1] * p[2]);
+         for (PetscInt d = 0; d < 3; d++) along[d] += (size_t)p[d];
+      }
+      out[1] = PetscAbsReal(out[1] / (length[0] * (dim > 1 ? length[1] : 1.0) * (dim > 2 ? length[2] : 1.0)) - 1.0);
+      out[2] = (PetscReal)(cell != (size_t)ps.n_cells || flux.size() != cell);
+   }
+   PetscCallMPI(MPI_Bcast(out, 3, MPIU_REAL, 0, PETSC_COMM_WORLD));
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " Output, the structured backend in %" PetscInt_FMT "D, %s\n", dim, \
+      rectilinear ? ".vtr" : ".vts"));
+   PetscCall(Report((PetscBool)(out[2] == 0.0), ok, "cells missing or repeated", out[2], 0.0));
+   PetscCall(Report((PetscBool)(out[1] < 1e-13), ok, "the cells' volume, relative", out[1], 1e-13));
+   PetscCall(Report((PetscBool)(out[0] < 1e-13), ok, "each cell's value in its place", out[0], 1e-13));
+   PetscCall(fd_1d.destroy());
+   PetscCall(fd_2d.destroy());
+   PetscCall(fd_3d.destroy());
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode CheckVTU(PetscBool *ok)
+{
+   const PetscReal box = 1.3, ring = 3.0 * PETSC_PI;
+   PetscReal err[2];
+
+   PetscFunctionBeginUser;
+
+   for (PetscInt dim = 1; dim <= 3; dim++) {
+      PetscCall(CheckStructuredFile(dim, PETSC_FALSE, ok));
+      PetscCall(CheckStructuredFile(dim, PETSC_TRUE, ok));
+   }
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, P1 on the affine backend, 5x4 box\n"));
+   PetscCall(VTUError(MakeMesh(MeshKind::BOX, 0), 1, DGBasis::P, PETSC_FALSE, box, 0.0, err, ok));
+   PetscCall(Report((PetscBool)(err[0] < 1e-13), ok, "a linear field at the points", err[0], 1e-13));
+   {
+      PlexMeshSpec tri, hex;
+      tri.dimension = 2;
+      tri.file = "meshes/square_irregular_tri.msh";
+      PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, P1 on triangles\n"));
+      PetscCall(VTUError(tri, 1, DGBasis::P, PETSC_FALSE, 1.0, 0.0, err, ok));
+      PetscCall(Report((PetscBool)(err[0] < 1e-13), ok, "a linear field at the points", err[0], 1e-13));
+      hex.dimension = 3;
+      for (PetscInt d = 0; d < 3; d++) {
+         hex.n_cells[d] = 2 + d;
+         hex.lengths[d] = 1.0 + 0.5 * d;
+      }
+      PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, P1 on hexes\n"));
+      PetscCall(VTUError(hex, 1, DGBasis::P, PETSC_FALSE, 3.0, 0.0, err, ok));
+      PetscCall(Report((PetscBool)(err[0] < 1e-13), ok, "a linear field at the points", err[0], 1e-13));
+   }
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, Q1 on the box\n"));
+   PetscCall(VTUError(MakeMesh(MeshKind::BOX, 0), 1, DGBasis::Q, PETSC_FALSE, box, 0.0, err, ok));
+   PetscCall(Report((PetscBool)(err[0] < 1e-13), ok, "a linear field at the points", err[0], 1e-13));
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, P1 on the annulus\n"));
+   PetscCall(VTUError(MakeMesh(MeshKind::ANNULUS, 2), 1, DGBasis::P, PETSC_FALSE, ring, 1.0, err, ok));
+   PetscCall(Report((PetscBool)(err[0] < 1e-13), ok, "a linear field at the points", err[0], 1e-13));
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, Q1 on the annulus, refinements 2 and 3\n"));
+   for (PetscInt r = 0; r < 2; r++) PetscCall(VTUError(MakeMesh(MeshKind::ANNULUS, 2 + r), 1, DGBasis::Q, PETSC_TRUE, \
+      ring, 1.0, &err[r], ok));
+   const PetscReal order = PetscLog2Real(err[0] / err[1]);
+   PetscCall(Report((PetscBool)(order > 1.8), ok, "order of a smooth field's error at the points, at least", order, 1.8));
+   // A cell's constant is the field's mean over it, the points' mean to O(h^2)
+   PetscCall(PetscPrintf(PETSC_COMM_WORLD, " .vtu output, DG0 on the annulus, refinement 3\n"));
+   PetscCall(VTUError(MakeMesh(MeshKind::ANNULUS, 3), 0, DGBasis::P, PETSC_FALSE, ring, 1.0, err, ok));
+   PetscCall(Report((PetscBool)(err[0] < 1e-2), ok, "the cell values", err[0], 1e-2));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 // Check 8. What must be refused, with the error printing silenced
 static PetscErrorCode CheckErrorPaths(PetscBool *ok)
 {
@@ -864,6 +1204,7 @@ int main(int argc, char **args)
       PetscCall(CheckDSAExact(MeshKind::DISC, 1, 1, DGBasis::P, &ok));
       PetscCall(CheckDSAExact(MeshKind::DISC, 1, 0, DGBasis::P, &ok));
       PetscCall(CheckDSAForm(&ok));
+      PetscCall(CheckVTU(&ok));
       PetscCall(CheckErrorPaths(&ok));
    }
    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s\n", ok ? "verify_curvedk: all checks passed" : "verify_curvedk: FAILED"));
