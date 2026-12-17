@@ -3,7 +3,7 @@
 What each check that is NOT a pinned iteration count proves: the `verify_*` drivers, the in-driver oracles (`-check_inf_medium`, `-check_matfree`, `-check_ref_shift`), the identity recipes, and the guards checked by hand. Pass/fail policy is in `docs/dev/testing.md`; the pins are in `tests/Makefile` (tabulated in `docs/dev/iteration_counts.md`).
 This text moved here from `docs/dev/testing.md` (Sep 2026) and keeps its cross-references: a count table or a dated story ("see the DSA section", "the table below", "Unstructured iteration counts", "Switching the default", "Ghost-flux reflective faces", "DSA with voids", "Voids") resolves in `docs/dev/history.md`, Testing history; "DMDA layout" is in `docs/dev/testing.md`; "above" / "below" may point into either.
 
-Where they run: every `verify_*` driver runs serially in `make check` (`run_check`); in `run_tests_short_parallel` `verify_quadraturek` runs at `-n 2`, `verify_2dk` / `verify_3dk` at `-n 2` and `-n 4` with `-skip_reference` (the reference matrices are serial-only), and `verify_plexk` / `verify_cgk` at `-n 2` and `-n 4`; `run_tests_short_serial` repeats `verify_quadraturek`, `verify_2dk` and `verify_3dk`.
+Where they run: every `verify_*` driver runs serially in `make check` (`run_check`); in `run_tests_short_parallel` `verify_quadraturek` runs at `-n 2`, `verify_2dk` / `verify_3dk` at `-n 2` and `-n 4` with `-skip_reference` (the reference matrices are serial-only), and `verify_plexk` / `verify_cgk` / `verify_curvedk` at `-n 2` and `-n 4`; `run_tests_short_serial` repeats `verify_quadraturek`, `verify_2dk` and `verify_3dk`.
 
 ## Quadrature verification
 `tests/verify_quadraturek` checks the angular quadratures in isolation, and it exists
@@ -519,7 +519,15 @@ gives zero (to 1e-12: the inner GAMG's aggregates can straddle the void).
    paths a cell, P1 0.51 and Q1 0.020; the two-cell annulus at 500, P1 0.46 and Q1 0.26
    (the coarse mesh's own error). Both sides are pinned, so a P1 that stopped locking would
    be noticed too.
-7. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
+7. **The DSA's matrix** (`DSAPrecon`): on a box the affine backend's own, P1 and DG0
+   (1e-15 relative). On the annulus and the disc, symmetric, and an interior cell's rows
+   applied to a constant (every basis) or a linear field (P1; Q1 on the box) leave only
+   `V sigma_a u` (2e-15), which puts the face matrices, both cells' gradients and the
+   normals against the divergence theorem on curved cells. Q1 on curved cells holds no
+   linear field, so there `v^T D u` is compared with `int D grad u . grad v + sigma_a u v`
+   for two smooth functions: order 2.01 (min 1.8) on 128 -> 512 cells. That check gives
+   the DSA natural (reflective) boundaries: a vacuum face's terms are not in that integral.
+8. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
    streaming term on this geometry.
 
 ## CG-SUPG verification

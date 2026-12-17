@@ -1,0 +1,68 @@
+{
+ "_comment": "A void disc, its edge an exact circle, in a thick pure scatterer on the Q1 basis. Pins the DSA's void bridge (its weighted interior penalty faces and its chord, off the true arc length) and mask on curved cells.",
+ "dimension": 2,
+ "mesh": {
+  "type": "unstructured",
+  "order": 1,
+  "basis": "q1",
+  "file": "../meshes/disc_in_square_quad.msh",
+  "refine": 3,
+  "circles": [
+   {
+    "centre": [
+     1.0,
+     1.0
+    ],
+    "radius": 0.5
+   }
+  ]
+ },
+ "sn_order": 4,
+ "materials": {
+  "n_groups": 1,
+  "materials": [
+   {
+    "id": 0,
+    "name": "scatterer",
+    "Sigma_t": [
+     40.0
+    ],
+    "Sigma_s": [
+     [
+      40.0
+     ]
+    ],
+    "Source": [
+     1.0
+    ]
+   },
+   {
+    "id": 1,
+    "name": "void",
+    "Sigma_t": [
+     0.0
+    ],
+    "Sigma_s": [
+     [
+      0.0
+     ]
+    ],
+    "Source": [
+     0.0
+    ]
+   }
+  ]
+ },
+ "regions": {
+  "background": "scatterer",
+  "cell_sets": {
+   "1": "void"
+  }
+ },
+ "boundary_conditions": {
+  "left": "reflect",
+  "bottom": "reflect",
+  "right": "vacuum",
+  "top": "vacuum"
+ }
+}

@@ -114,9 +114,6 @@ PetscErrorCode DSAPrecon::create(MPI_Comm comm, const PhaseSpace &ps, const Unst
    const AngularQuadrature &quad, const BCSpec &bcs)
 {
    PetscFunctionBeginUser;
-   // Its diffusion operators are written for straight faces and the P basis
-   PetscCheck(!disc.uses_quadrature(), comm, PETSC_ERR_SUP, "there is no DSA for circles or the Q1 basis yet - drop " \
-      "-precon_dsa");
    PetscCall(init_common(comm, ps, disc, quad));
    PetscCall(DSAOperatorCreate(comm, ps, disc, quad, bcs, &op_));
    PetscCall(create_ksp());

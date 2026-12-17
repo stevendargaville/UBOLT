@@ -402,3 +402,81 @@ PetscErrorCode UnstructuredDG::cell_quadrature(PetscInt k, std::vector<PetscReal
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The points and normals are build_quadrature_geometry's; only the gradients
+// are new, so the walk along each edge has to match its walk
+PetscErrorCode UnstructuredDG::gradient_quadrature(std::vector<PetscReal> &stiffness, \
+   std::vector<PetscReal> &face_dn_own, std::vector<PetscReal> &face_dn_up, std::vector<PetscReal> &face_height) const
+{
+   const PetscInt nb = n_basis_, nq = n_face_quad_;
+   const PetscInt local_cells = (PetscInt)paint_point_.size();
+
+   PetscFunctionBeginUser;
+
+   PetscCheck(quadrature_, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONGSTATE, "only circles or the Q1 basis have a gradient " \
+      "quadrature");
+   const PetscInt n_cell_faces = cell_face_offset_h_[local_cells];
+   stiffness.assign(local_cells * nb * nb, 0.0);
+   face_dn_own.assign(n_cell_faces * nq * nb, 0.0);
+   face_dn_up.assign(n_cell_faces * nq * nb, 0.0);
+   face_height.assign(2 * n_cell_faces, 0.0);
+
+   for (PetscInt k = 0; k < local_cells; k++) {
+
+      const PetscInt c = paint_point_[k], m = c - c_start_;
+      PetscReal x[2], xu[2], xv[2], value[MAX_NB], grad[MAX_NB][2];
+
+      for (PetscInt q = 0; q < nq * nq; q++) {
+         const PetscReal uv[2] = {quad_x_[q / nq], quad_x_[q % nq]};
+         eval_basis(m, uv, x, xu, xv, value, grad);
+         const PetscReal w = quad_w_[q / nq] * quad_w_[q % nq] * (xu[0] * xv[1] - xu[1] * xv[0]) / volume_h_[k];
+         for (PetscInt i = 0; i < nb; i++) {
+            for (PetscInt j = 0; j < nb; j++) {
+               stiffness[(k * nb + i) * nb + j] += w * (grad[i][0] * grad[j][0] + grad[i][1] * grad[j][1]);
+            }
+         }
+      }
+
+      const PetscInt *cone = nullptr;
+      PetscCall(DMPlexGetCone(dm_, c, &cone));
+      for (PetscInt kf = cell_face_offset_h_[k]; kf < cell_face_offset_h_[k + 1]; kf++) {
+
+         const PetscInt f = cone[kf - cell_face_offset_h_[k]];
+         const PetscInt *ends = nullptr, *support = nullptr;
+         PetscInt n_support = 0;
+         PetscReal length = 0.0;
+         PetscCall(DMPlexGetCone(dm_, f, &ends));
+         PetscCall(DMPlexGetSupportSize(dm_, f, &n_support));
+         PetscCall(DMPlexGetSupport(dm_, f, &support));
+         const PetscInt up = (n_support == 2) ? ((support[0] == c) ? support[1] : support[0]) - c_start_ : -1;
+
+         // This cell, then the neighbour if there is one
+         for (PetscInt side = 0; side < (up >= 0 ? 2 : 1); side++) {
+            const PetscInt s = (side == 0) ? m : up;
+            std::vector<PetscReal> &dn = (side == 0) ? face_dn_own : face_dn_up;
+            PetscReal end[2][2];
+            PetscCall(edge_ends(s, ends, end));
+            for (PetscInt q = 0; q < nq; q++) {
+               const PetscInt kq = kf * nq + q;
+               PetscReal uv[2], n[2];
+               for (PetscInt d = 0; d < 2; d++) {
+                  uv[d] = end[0][d] + quad_x_[q] * (end[1][d] - end[0][d]);
+                  n[d] = PetscRealPart(face_quad_n_h_[3 * kq + d]);
+               }
+               const PetscReal size = PetscSqrtReal(n[0] * n[0] + n[1] * n[1]);
+               eval_basis(s, uv, x, xu, xv, value, grad);
+               for (PetscInt i = 0; i < nb; i++) dn[kq * nb + i] = (grad[i][0] * n[0] + grad[i][1] * n[1]) / size;
+               if (side == 0) length += size;
+               for (PetscInt d = 0; d < 2; d++) {
+                  face_height[2 * kf + side] += (side == 0 ? 1.0 : -1.0) * n[d] * (x[d] - cell_centre_[2 * s + d]);
+               }
+            }
+            face_height[2 * kf + side] /= length;
+         }
+      }
+   }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}

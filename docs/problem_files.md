@@ -213,7 +213,7 @@ backend). `-precon_dsa` builds a two-point-flux diffusion operator on the
 cells at DG0 (with the same discretisation-consistent D as the structured
 backends, the upwind scheme's numerical diffusion blended in per face -
 `-dsa_consistent_d`, on by default), and an interior penalty one in the DG1
-space at DG1 (see `docs/problem_setup.md`).
+space at DG1, curved cells and the Q1 basis included (see `docs/problem_setup.md`).
 One solver default differs: the
 streaming stage's PCAIR is built on the element-block-scaled pmat
 (`-precon_block_scale`, ON by default here at both orders and off on the
@@ -345,8 +345,10 @@ highly scattering. A P1 function has three free values against a quad's four
 corners, so as cells get thicker its solution locks: on an 8x8 pure-scattering
 box the error against diffusion is 51% for P1 and 2% for Q1 at 125 mean free
 paths a cell (`verify_curvedk` check 6). On thin cells the two are about as
-accurate as each other. It is 2D only, ghost-flux only, and `-precon_dsa` is an
-error with it, so a thick problem pays in iterations for now.
+accurate as each other. It is 2D only and ghost-flux only. Thick scattering needs
+`-precon_dsa`: on that box 10 mean free paths a cell take 15 iterations with it and
+43 without (81 at the default GMRES restart). Far thicker cells want the diffusion solve done better than its default
+single multigrid cycle - see "The inner solve in thick cells" in `docs/dsa.md`.
 
 #### Exact circles
 
@@ -360,8 +362,8 @@ its vertices on the circles:
 "mesh": {"type": "unstructured", "file": "../meshes/annulus_quad.msh", "refine": 3, "order": 1, "basis": "q1",
          "circles": [{"centre": [0, 0], "radius": 1}, {"centre": [0, 0], "radius": 2}]}
 ```
-- 2D quads only, with any DG order or basis, ghost-flux only. `-precon_dsa` is an
-  error.
+- 2D quads only, with any DG order or basis, ghost-flux only. `-precon_dsa` works
+  with all of them.
 - An edge that crosses the inside of a circle between two points on it would be
   bent too: keep such chords out of the coarse mesh (put a smaller square inside a
   disc, as `tests/meshes/disc_in_square_quad.msh` does).

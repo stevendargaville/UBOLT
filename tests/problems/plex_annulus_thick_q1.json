@@ -1,0 +1,48 @@
+{
+ "_comment": "Pure scattering between exact circles, 5 mean free paths a cell radially, on the Q1 basis. Pins the interior penalty DSA on curved cells, curved vacuum faces included.",
+ "dimension": 2,
+ "mesh": {
+  "type": "unstructured",
+  "order": 1,
+  "basis": "q1",
+  "file": "../meshes/annulus_quad.msh",
+  "refine": 3,
+  "circles": [
+   {
+    "centre": [
+     0.0,
+     0.0
+    ],
+    "radius": 1.0
+   },
+   {
+    "centre": [
+     0.0,
+     0.0
+    ],
+    "radius": 2.0
+   }
+  ]
+ },
+ "sn_order": 4,
+ "materials": {
+  "n_groups": 1,
+  "materials": [
+   {
+    "id": 0,
+    "name": "a",
+    "Sigma_t": [
+     40.0
+    ],
+    "Sigma_s": [
+     [
+      40.0
+     ]
+    ],
+    "Source": [
+     1.0
+    ]
+   }
+  ]
+ }
+}

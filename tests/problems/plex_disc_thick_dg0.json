@@ -1,0 +1,67 @@
+{
+ "_comment": "A disc 100 times thinner than the pure scatterer around it, its edge an exact circle, at DG0. Pins the two-point-flux DSA with the true arc lengths and distances of curved cells.",
+ "dimension": 2,
+ "mesh": {
+  "type": "unstructured",
+  "order": 0,
+  "file": "../meshes/disc_in_square_quad.msh",
+  "refine": 3,
+  "circles": [
+   {
+    "centre": [
+     1.0,
+     1.0
+    ],
+    "radius": 0.5
+   }
+  ]
+ },
+ "sn_order": 4,
+ "materials": {
+  "n_groups": 1,
+  "materials": [
+   {
+    "id": 0,
+    "name": "thick",
+    "Sigma_t": [
+     80.0
+    ],
+    "Sigma_s": [
+     [
+      80.0
+     ]
+    ],
+    "Source": [
+     1.0
+    ]
+   },
+   {
+    "id": 1,
+    "name": "thin",
+    "Sigma_t": [
+     0.8
+    ],
+    "Sigma_s": [
+     [
+      0.8
+     ]
+    ],
+    "Source": [
+     0.0
+    ]
+   }
+  ]
+ },
+ "regions": {
+  "background": "thick",
+  "cell_sets": {
+   "1": "thin"
+  }
+ },
+ "boundary_conditions": {
+  "left": "reflect",
+  "bottom": "reflect",
+  "right": "vacuum",
+  "top": "vacuum"
+ }
+}

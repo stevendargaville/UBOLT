@@ -74,8 +74,11 @@ boundary.
 On 2D quads DG1 has a second basis, `"basis": "q1"`: 4 unknowns a cell instead of 3, and
 the one that stays accurate when quads are many mean free paths thick and highly
 scattering, where P1 locks. And round boundaries or interfaces can be exact circles
-rather than polygons, with `"circles"` and `"refine"` on a coarse quad file. Neither has a
-DSA yet. Both are in `docs/problem_files.md`, "The Q1 basis" and "Exact circles".
+rather than polygons, with `"circles"` and `"refine"` on a coarse quad file. `-precon_dsa`
+works on both, and thick scattering needs it (an 8x8 box of 10 mean free paths a cell:
+43 -> 15 iterations at `-ksp_gmres_restart 200`); far thicker cells also want the
+diffusion solve done better than by default (`docs/dsa.md`, "The inner solve in thick
+cells"). Both are in `docs/problem_files.md`, "The Q1 basis" and "Exact circles".
 
 The third choice on an unstructured mesh is `"discretisation": "cg_supg"`:
 continuous Galerkin at the vertices with consistent SUPG (Wang's SAAF-tau) -
@@ -314,6 +317,9 @@ the arches (the CI-arch rule in `docs/dev/testing.md`).
 | Unstructured triangles / tets on a box | `plex_tri_30_st2.json` (2D), `plex_tet_6_st2.json` (3D) |
 | Unstructured mesh file, Cell Sets materials, integer-keyed BCs | `plex_square_msh.json` (+ `../meshes/square_2x2_tri.msh`) |
 | A void region in a diffusive problem (DSA void bridging / masking) | `box_void_channel.json` (2D), `slab_void_gap.json` (1D), `cube_void_duct.json` (3D), `plex_box_void_channel.json` / `_dg1.json` (plex) |
+| Exact circles, as a wall or a material interface | `plex_annulus_q1.json`, `plex_disc_p1.json` |
+| Thick scattering on the Q1 basis (run with `-precon_dsa`) | `plex_box_thick_q1.json`, `plex_annulus_thick_q1.json` (exact circles) |
+| A thin or void disc in a thick scatterer, its edge an exact circle | `plex_disc_thick_dg0.json`, `plex_disc_void_q1.json` |
 | CG-SUPG twin of an unstructured problem (one more line in `mesh`) | `cg_box_50_st2.json` (and every `cg_*.json` beside its `plex_*` twin) |
 | A quasi-1D slab on the unstructured backend (a 1-cell strip, reflective y faces) | `cg_slab_saaf_ls_void.json`, `cg_slab_thin_thick.json` |
 | Multigroup voids, one void in every group and one in the top group only (`-precon_ref_shift`) | `slab_decades4_void.json` (1D, the every-group void only), `box_decades4_void.json` (2D), `plex_decades4_void.json` (plex) |

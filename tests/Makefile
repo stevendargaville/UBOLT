@@ -735,6 +735,26 @@ endif
 	./transportk -problem problems/plex_disc_p1.json -ksp_max_it 8
 	@echo "Test 2D unstructured quad box, Q1 basis against the infinite-medium solution"
 	./transportk -problem problems/plex_box_30_inf_medium_q1.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 13
+	@echo "Test 2D annulus between exact circles, Q1 basis, DSA correction"
+	./transportk -problem problems/plex_annulus_q1.json -precon_dsa -ksp_max_it 5
+	@echo "Test 2D annulus between exact circles, Q1 basis, thick pure scattering"
+	./transportk -problem problems/plex_annulus_thick_q1.json -ksp_max_it 50
+	@echo "Test 2D annulus between exact circles, Q1 basis, thick pure scattering with the DSA correction"
+	./transportk -problem problems/plex_annulus_thick_q1.json -precon_dsa -ksp_max_it 14
+	@echo "Test 2D annulus between exact circles, Q1 basis, thick pure scattering with the DSA solved to 0.1"
+	./transportk -problem problems/plex_annulus_thick_q1.json -precon_dsa -ksp_type fgmres -dsa_ksp_type cg -dsa_ksp_rtol 0.1 -dsa_ksp_max_it 100 -ksp_max_it 11
+	@echo "Test 2D annulus between exact circles, Q1 basis, DSA correction on a reference-shifted pmat"
+	./transportk -problem problems/plex_annulus_thick_q1.json -matfree_removal -precon_ref_shift -precon_dsa -ksp_max_it 14
+	@echo "Test 2D unstructured quad box, Q1 basis, thick pure scattering with the DSA correction"
+	./transportk -problem problems/plex_box_thick_q1.json -precon_dsa -ksp_max_it 14
+	@echo "Test 2D disc source in a square, its edge an exact circle, at DG1, DSA correction"
+	./transportk -problem problems/plex_disc_p1.json -precon_dsa -ksp_max_it 6
+	@echo "Test 2D thin disc in a thick scatterer, its edge an exact circle, at DG0, DSA correction"
+	./transportk -problem problems/plex_disc_thick_dg0.json -precon_dsa -ksp_max_it 9
+	@echo "Test 2D void disc in a thick scatterer, its edge an exact circle, Q1 basis, the DSA bridging the void"
+	./transportk -problem problems/plex_disc_void_q1.json -precon_dsa -ksp_max_it 24
+	@echo "Test 2D void disc in a thick scatterer, its edge an exact circle, Q1 basis, the DSA masking the void"
+	./transportk -problem problems/plex_disc_void_q1.json -precon_dsa -dsa_void_bridge 0 -ksp_max_it 26
 	@echo "Test 2D unstructured Gmsh file at DG1, Cell Sets materials and Face Sets boundary conditions"
 	./transportk -problem problems/plex_square_msh_dg1.json -ksp_max_it 5
 	@echo "Test 2D unstructured quad box at DG1, vacuum + reflective faces against the infinite-medium solution"
@@ -1250,6 +1270,18 @@ endif
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_disc_p1.json -ksp_max_it 8
 	@echo "Test 2D unstructured quad box, Q1 basis against the infinite-medium solution in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_30_inf_medium_q1.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 13
+	@echo "Test 2D annulus between exact circles, Q1 basis, DSA correction, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_annulus_q1.json -precon_dsa -ksp_max_it 5
+	@echo "Test 2D annulus between exact circles, Q1 basis, thick pure scattering with the DSA correction, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_annulus_thick_q1.json -precon_dsa -ksp_max_it 15
+	@echo "Test 2D unstructured quad box, Q1 basis, thick pure scattering with the DSA correction, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_box_thick_q1.json -precon_dsa -ksp_max_it 14
+	@echo "Test 2D disc source in a square, its edge an exact circle, at DG1, DSA correction, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_disc_p1.json -precon_dsa -ksp_max_it 6
+	@echo "Test 2D thin disc in a thick scatterer, its edge an exact circle, at DG0, DSA correction, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_disc_thick_dg0.json -precon_dsa -ksp_max_it 9
+	@echo "Test 2D void disc in a thick scatterer, its edge an exact circle, Q1 basis, the DSA bridging the void, in parallel"
+	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_disc_void_q1.json -precon_dsa -ksp_max_it 24
 	@echo "Test 2D unstructured Gmsh file at DG1 in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/plex_square_msh_dg1.json -ksp_max_it 5
 	@echo "Test 2D unstructured quad box at DG1 against the infinite-medium solution in parallel"

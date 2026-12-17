@@ -3,8 +3,10 @@
 
 // The DMPlex (UnstructuredDG) backend's DSA operator, either order: at DG0 the
 // cell-centred two-point flux, at DG1 the MIP interior penalty form on the
-// backend's modal basis. Both VOLUME-weighted (the rows are V times the
-// structured backends' per-unit-volume rows), so R's moment is scaled by V.
+// backend's modal basis (P1 or Q1, curved cells included: the same form with
+// its integrals taken by the backend's quadrature). Both VOLUME-weighted (the
+// rows are V times the structured backends' per-unit-volume rows), so R's
+// moment is scaled by V.
 // Host values into a COO pattern set once at create - the structured path's
 // reasoning for host assembly - and MatSetValuesCOO bumps the matrix state,
 // so the inner KSP redoes its setup
@@ -21,6 +23,9 @@ protected:
    PetscErrorCode destroy_own() override;
 
 private:
+   // Quadrature geometry: the face areas, distances and DG0 half-range currents
+   // along the true (curved) faces, and the DG1 matrices integrated on them
+   PetscErrorCode create_quadrature(MPI_Comm comm, const UnstructuredDG &disc, const AngularQuadrature &quad);
    // Stage a per-cell value and scatter it onto the interior face slots
    PetscErrorCode stage(const PetscScalar *v);
    PetscErrorCode assemble_dg0(const DSAGroup &g, const PetscScalar *d_nb);
@@ -53,6 +58,15 @@ private:
    std::vector<PetscScalar> face_own_, face_up_, basis_grad_, face_nb_grad_;
    std::vector<PetscReal> face_normal_;
    PetscReal mip_penalty_ = 4.0;
+   // DG1 on quadrature geometry, where a gradient varies over the cell and the
+   // normal along the face: in place of basis_grad_, face_nb_grad_ and
+   // face_normal_, the integrals they would go into. n is out of cell c
+   //  stiffness_: (1 / V_c) int grad phi_i . grad phi_j
+   //  flux_own_:  int_f phi_i^c grad phi_j^c . n / (V_c A_f)
+   //  flux_up_:   int_f phi_i^c grad phi_j^n . n / (V_c A_f)
+   //  flux_adj_:  int_f grad phi_i^c . n phi_j^n / (V_c A_f)
+   PetscBool quadrature_ = PETSC_FALSE;
+   std::vector<PetscReal> stiffness_, flux_own_, flux_up_, flux_adj_;
    // D is per cell whatever the order: staged on d_global_ (host, one entry
    // per owned cell), scattered onto d_nb_ (one per interior face slot, owned
    // neighbours included - one path for both)
@@ -142,7 +156,14 @@ PetscErrorCode DSAPlex::create(MPI_Comm comm, const PhaseSpace &ps, const Unstru
    coo_v_.assign(coo_i.size(), 0.0);
 
    PetscCall(ConsistentDOptions(comm, &consistent_d_, &consistent_power_));
-   if (nb == 1) {
+   if (nb > 1) {
+      PetscCall(PetscOptionsGetReal(NULL, "dsa_", "-mip_penalty", &mip_penalty_, NULL));
+      PetscCheck(mip_penalty_ > 0.0, comm, PETSC_ERR_ARG_OUTOFRANGE, \
+         "-dsa_mip_penalty must be positive, got %g", (double)mip_penalty_);
+   }
+   quadrature_ = disc.uses_quadrature();
+   if (quadrature_) PetscCall(create_quadrature(comm, disc, quad));
+   else if (nb == 1) {
 
       // DG0's m per face, off the backend's own ordinates so the two cannot
       // disagree
@@ -172,9 +193,6 @@ PetscErrorCode DSAPlex::create(MPI_Comm comm, const PhaseSpace &ps, const Unstru
       for (PetscInt k = 0; k < n_slots; k++) {
          for (PetscInt d = 0; d < 3; d++) face_normal_[3 * k + d] = PetscRealPart(nA[3 * k + d]) / face_area_[k];
       }
-      PetscCall(PetscOptionsGetReal(NULL, "dsa_", "-mip_penalty", &mip_penalty_, NULL));
-      PetscCheck(mip_penalty_ > 0.0, comm, PETSC_ERR_ARG_OUTOFRANGE, \
-         "-dsa_mip_penalty must be positive, got %g", (double)mip_penalty_);
    }
    PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &any_vac, 1, MPIU_INT, MPI_MAX, comm));
    any_vacuum = (PetscBool)(any_vac != 0);
@@ -204,6 +222,78 @@ PetscErrorCode DSAPlex::create(MPI_Comm comm, const PhaseSpace &ps, const Unstru
       PETSC_COPY_VALUES, &nb_is));
    PetscCall(VecScatterCreate(d_global_, nb_is, d_nb_, NULL, &nb_scatter_));
    PetscCall(ISDestroy(&nb_is));
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+PetscErrorCode DSAPlex::create_quadrature(MPI_Comm comm, const UnstructuredDG &disc, const AngularQuadrature &quad)
+{
+   const PetscInt nb = n_basis_, nq = disc.n_face_quad(), n_slots = cell_face_offset_[local_cells_];
+   const std::vector<PetscScalar> &nw = disc.face_quad_n_host();
+   const std::vector<PetscScalar> &own = disc.face_quad_own_host(), &up = disc.face_quad_up_host();
+   std::vector<PetscReal> dn_own, dn_up, w_h, cos_h(quad.n_angles());
+   PetscMPIInt failed = 0;
+
+   PetscFunctionBeginUser;
+
+   PetscCall(disc.gradient_quadrature(stiffness_, dn_own, dn_up, face_distance_));
+   DSAHostWeights(quad, w_h);
+   const PetscReal sw = PetscRealPart(quad.sum_weights());
+   const PetscScalar *omega = quad.omega_host();
+   if (nb == 1) face_half_range_.assign(n_slots, 0.0);
+   else {
+      face_own_.assign(n_slots * nb * nb, 0.0);
+      face_up_.assign(n_slots * nb * nb, 0.0);
+      flux_own_.assign(n_slots * nb * nb, 0.0);
+      flux_up_.assign(n_slots * nb * nb, 0.0);
+      flux_adj_.assign(n_slots * nb * nb, 0.0);
+   }
+
+   for (PetscInt c = 0; c < local_cells_; c++) {
+      for (PetscInt k = cell_face_offset_[c]; k < cell_face_offset_[c + 1]; k++) {
+
+         // Each point's share of the face, adding up to 1
+         std::vector<PetscReal> share(nq);
+         PetscReal sum = 0.0;
+         for (PetscInt q = 0; q < nq; q++) {
+            const PetscScalar *n = &nw[3 * (k * nq + q)];
+            share[q] = PetscSqrtReal(PetscRealPart(n[0] * n[0] + n[1] * n[1]));
+            sum += share[q];
+         }
+         for (PetscInt q = 0; q < nq; q++) share[q] /= sum;
+         face_area_[k] = sum * volume_[c];
+         if (!(face_distance_[2 * k] > 0.0) || (face_nb_[k] >= 0 && !(face_distance_[2 * k + 1] > 0.0))) failed = 1;
+
+         for (PetscInt q = 0; q < nq; q++) {
+            const PetscInt kq = k * nq + q;
+            if (nb == 1) {
+               for (PetscInt a = 0; a < quad.n_angles(); a++) {
+                  cos_h[a] = PetscRealPart(omega[3 * a] * nw[3 * kq] + omega[3 * a + 1] * nw[3 * kq + 1]) / (share[q] * sum);
+               }
+               face_half_range_[k] += share[q] * HalfRangeCurrent(w_h, sw, cos_h);
+               continue;
+            }
+            // Over V_c like the backend's own affine face matrices
+            const PetscReal w = share[q] / volume_[c];
+            for (PetscInt i = 0; i < nb; i++) {
+               for (PetscInt j = 0; j < nb; j++) {
+                  const PetscInt e = (k * nb + i) * nb + j;
+                  const PetscReal own_i = PetscRealPart(own[kq * nb + i]);
+                  face_own_[e] += w * own_i * own[kq * nb + j];
+                  face_up_[e] += w * own_i * up[kq * nb + j];
+                  flux_own_[e] += w * own_i * dn_own[kq * nb + j];
+                  flux_up_[e] += w * own_i * dn_up[kq * nb + j];
+                  flux_adj_[e] += w * dn_own[kq * nb + i] * PetscRealPart(up[kq * nb + j]);
+               }
+            }
+         }
+      }
+   }
+   PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm));
+   PetscCheck(!failed, comm, PETSC_ERR_ARG_OUTOFRANGE, "a curved cell's centroid is outside one of its faces, so the " \
+      "DSA has no cell width there - refine the mesh next to the circle");
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -362,6 +452,10 @@ PetscErrorCode DSAPlex::assemble_dg0(const DSAGroup &g, const PetscScalar *d_nb)
 // form's). Symmetric: the neighbour's visit writes the transpose of the nbr
 // block. Volume terms V_c (D_c grad phi_i . grad phi_j + sigma_a delta_ij),
 // the basis being orthonormal in the volume average
+//
+// On quadrature geometry g and gn vary along the face, so the products g_j m_i,
+// gn_j m_i and g_i F_up(0, j) become the integrals create_quadrature took; the
+// affine lines are those integrals with the gradient pulled out
 PetscErrorCode DSAPlex::assemble_dg1(const DSAGroup &g, const PetscScalar *d_nb)
 {
    const PetscInt nb = n_basis_;
@@ -391,7 +485,8 @@ PetscErrorCode DSAPlex::assemble_dg1(const DSAGroup &g, const PetscScalar *d_nb)
       for (PetscInt i = 0; i < nb; i++) {
          for (PetscInt j = 0; j < nb; j++) {
             PetscScalar grad_dot = 0.0;
-            for (PetscInt d = 0; d < 3; d++) grad_dot += basis_grad_[(c * nb + i) * 3 + d] * basis_grad_[(c * nb + j) * 3 + d];
+            if (quadrature_) grad_dot = stiffness_[(c * nb + i) * nb + j];
+            else for (PetscInt d = 0; d < 3; d++) grad_dot += basis_grad_[(c * nb + i) * 3 + d] * basis_grad_[(c * nb + j) * 3 + d];
             own[i][j] = vol * (d_c * grad_dot + (i == j ? sigma_a : (PetscScalar)0.0));
          }
       }
@@ -417,7 +512,10 @@ PetscErrorCode DSAPlex::assemble_dg1(const DSAGroup &g, const PetscScalar *d_nb)
          const PetscReal scale = vol * face_area_[k];
          const PetscScalar *f_own = &face_own_[k * nb * nb];
          const PetscScalar *f_up = &face_up_[k * nb * nb];
-         for (PetscInt j = 0; j < nb; j++) {
+         const PetscReal *x_own = quadrature_ ? &flux_own_[k * nb * nb] : nullptr;
+         const PetscReal *x_up = quadrature_ ? &flux_up_[k * nb * nb] : nullptr;
+         const PetscReal *x_adj = quadrature_ ? &flux_adj_[k * nb * nb] : nullptr;
+         for (PetscInt j = 0; j < nb && !quadrature_; j++) {
             gc[j] = 0.0;
             gn[j] = 0.0;
             for (PetscInt d = 0; d < 3; d++) {
@@ -445,6 +543,12 @@ PetscErrorCode DSAPlex::assemble_dg1(const DSAGroup &g, const PetscScalar *d_nb)
                const PetscScalar m_i = scale * f_own[i * nb];
                PetscScalar *nbr = &coo_v_[cell_entry_offset_[c] + i * row_len + q * nb];
                for (PetscInt j = 0; j < nb; j++) {
+                  const PetscInt ij = i * nb + j;
+                  if (quadrature_) {
+                     own[i][j] += scale * (kappa * f_own[ij] - 0.5 * dc_f * (x_own[ij] + x_own[j * nb + i]));
+                     nbr[j] = scale * (-kappa * f_up[ij] - 0.5 * dn_f * x_up[ij] + 0.5 * dc_f * x_adj[ij]);
+                     continue;
+                  }
                   own[i][j] += kappa * scale * f_own[i * nb + j] - 0.5 * dc_f * gc[j] * m_i \
                      - 0.5 * dc_f * gc[i] * scale * f_own[j];
                   nbr[j] = -kappa * scale * f_up[i * nb + j] - 0.5 * dn_f * gn[j] * m_i \
@@ -459,6 +563,11 @@ PetscErrorCode DSAPlex::assemble_dg1(const DSAGroup &g, const PetscScalar *d_nb)
             for (PetscInt i = 0; i < nb; i++) {
                const PetscScalar m_i = scale * f_own[i * nb];
                for (PetscInt j = 0; j < nb; j++) {
+                  const PetscInt ij = i * nb + j;
+                  if (quadrature_) {
+                     own[i][j] += scale * (kappa * f_own[ij] - 0.5 * d_c * (x_own[ij] + x_own[j * nb + i]));
+                     continue;
+                  }
                   own[i][j] += kappa * scale * f_own[i * nb + j] - 0.5 * d_c * gc[j] * m_i \
                      - 0.5 * d_c * gc[i] * scale * f_own[j];
                }

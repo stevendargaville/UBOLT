@@ -74,7 +74,7 @@ this file used to carry went.
   `run_tests_parallel`). Parallel variants use `$(MPIEXEC) -n 2` — plus `-n 4` runs of
   the two painting identities and of the `verify_*` drivers — and are skipped under
   MPIUNI, including `run_check`'s single parallel line. `tests_short` is most of the
-  suite (411 of the 428 recipe lines `make tests` runs); the name is historical.
+  suite (427 of the 444 recipe lines `make tests` runs); the name is historical.
 - The `verify_*` drivers are the exception to "pass/fail is a pinned iteration count":
   they are discretisation and quadrature checks and their exit codes come from tolerances
   on numerical checks (`docs/dev/verification.md`). They print what they measured against

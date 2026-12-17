@@ -40,7 +40,8 @@ class DSAOperator;
 //   DG0 plex: the two-point-flux sibling, VOLUME-weighted (SPD where volumes
 //     vary; R is scaled by V to match; on a box it is V x the structured one);
 //   DG1 plex: the MIP interior penalty form on the backend's modal basis, one
-//     unknown per node, penalty C = -dsa_mip_penalty (4), floor 1/4;
+//     unknown per node, penalty C = -dsa_mip_penalty (4), floor 1/4 - on
+//     curved cells and the Q1 basis too, its integrals then by quadrature;
 //   CG-SUPG: continuous P1/Q1 on the transport's vertices, which is exactly
 //     m R A P of the SUPG operator on an isotropic flux (R scaled by m_i).
 // - Consistent D (structured, DG0): every face D blends in the upwind scheme's

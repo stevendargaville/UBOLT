@@ -64,7 +64,7 @@ enum class DGBasis { P, Q };
 // two cells feed each other. The same points serve both sides, so the scheme
 // conserves exactly and a constant is exact to the rule's accuracy. The
 // streaming term is StreamingTermDGQuadrature; a reflective face must still be
-// straight and axis-aligned, and DSAPrecon does not support it
+// straight and axis-aligned
 //
 // Under ghost-flux the volume-weighted operator satisfies (V A)^T = P (V A) P
 // (P swaps Omega and -Omega; volume_host() is V), at both orders
@@ -132,12 +132,26 @@ public:
    const PetscScalarKokkosView &volume_grad_d() const { return volume_grad_d_; }
    const std::vector<PetscScalar> &face_quad_n_host() const { return face_quad_n_h_; }
    const std::vector<PetscScalar> &face_quad_own_host() const { return face_quad_own_h_; }
+   const std::vector<PetscScalar> &face_quad_up_host() const { return face_quad_up_h_; }
    // The points themselves, ((k * nq + q) * 2 + d)
    const std::vector<PetscReal> &face_quad_x_host() const { return face_quad_x_h_; }
    // Local cell k's volume rule: points (2 per), weights (summing to the cell's
    // area) and basis values (n_basis per). Evaluated on demand, host only
    PetscErrorCode cell_quadrature(PetscInt k, std::vector<PetscReal> &x, std::vector<PetscReal> &w, \
       std::vector<PetscReal> &value) const;
+   // What a diffusion operator needs beyond the above (DSAPrecon's interior
+   // penalty form), evaluated on demand, host only:
+   //  stiffness:   ((c * nb + i) * nb + j), (1/V) int grad phi_i . grad phi_j
+   //  face_dn_own: ((k * nq + q) * nb + i), grad phi_i . n of this cell at the
+   //               face point, n the unit normal there, out of this cell
+   //  face_dn_up:  the same n, the NEIGHBOUR's gradients (an overlap ghost's
+   //               too), zero on a boundary face
+   //  face_height: 2 per slot, (own, neighbour): each centroid's distance to
+   //               the face's tangent line, averaged over the face. On a
+   //               straight face face_distance_host(); over a cell's own faces
+   //               height * length always sums to twice the volume
+   PetscErrorCode gradient_quadrature(std::vector<PetscReal> &stiffness, std::vector<PetscReal> &face_dn_own, \
+      std::vector<PetscReal> &face_dn_up, std::vector<PetscReal> &face_height) const;
 
    // Cell centroids, 3 * local_cells flat (z = 0 in 2D), and the cell volumes
    // (areas in 2D). At DG1 both come from the fan the basis is built on (the

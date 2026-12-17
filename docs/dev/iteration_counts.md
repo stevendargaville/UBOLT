@@ -1,6 +1,6 @@
 # Pinned iteration counts
 
-`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-12-16, generated from its recipe lines (428 `transportk` lines, 262 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
+`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-12-16, generated from its recipe lines (444 `transportk` lines, 272 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
 
 How to read the tables:
 - A pin is the count measured on the local opt arch (`arch-linux-c-opt`), exactly, unless the note column says a CI image needed more (the pin policy is in `docs/dev/testing.md`).
@@ -288,6 +288,16 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `plex_annulus_q1` | `-matfree_removal -precon_ref_shift` | 6 | - | - | short | exact circles, Q1 |
 | `plex_box_30_inf_medium_q1` | `-check_inf_medium -ksp_rtol 1e-12` | 13 | 13 | - | short | Q1 |
 | `plex_disc_p1` |  | 8 | 8 | - | short | exact circle, P1 |
+| `plex_annulus_q1` | `-precon_dsa` | 5 | 5 | - | short | exact circles, Q1 |
+| `plex_annulus_thick_q1` |  | 50 | - | - | short | exact circles, Q1 |
+| `plex_annulus_thick_q1` | `-precon_dsa` | 14 | 15 | - | short | exact circles, Q1 |
+| `plex_annulus_thick_q1` | `-precon_dsa -ksp_type fgmres -dsa_ksp_type cg -dsa_ksp_rtol 0.1 -dsa_ksp_max_it 100` | 11 | - | - | short | exact circles, Q1 |
+| `plex_annulus_thick_q1` | `-matfree_removal -precon_ref_shift -precon_dsa` | 14 | - | - | short | exact circles, Q1 |
+| `plex_box_thick_q1` | `-precon_dsa` | 14 | 14 | - | short | Q1 |
+| `plex_disc_p1` | `-precon_dsa` | 6 | 6 | - | short | exact circle, P1 |
+| `plex_disc_thick_dg0` | `-precon_dsa` | 9 | 9 | - | short | exact circle, DG0 |
+| `plex_disc_void_q1` | `-precon_dsa` | 24 | 24 | - | short | exact circle, Q1 |
+| `plex_disc_void_q1` | `-precon_dsa -dsa_void_bridge 0` | 26 | - | - | short | exact circle, Q1 |
 | `plex_square_msh_dg1` |  | 5 | 5 | - | short |  |
 | `plex_tet_6_inf_medium_dg1` | `-check_inf_medium -ksp_rtol 1e-12` | 12 | 12 | - | short (needs tetmesher) |  |
 | `plex_tet_6_st2_dg1` |  | 5 | 5 | - | short (needs tetmesher) |  |

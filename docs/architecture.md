@@ -192,7 +192,8 @@ arc: the upwind choice is made per quadrature POINT, one face can write both its
 block and its face slots, and the two cells of a face can each be upwind of the other. The
 face slots existed for every (face, angle) already; more of them are live. Both sides use
 the same points, so the scheme conserves exactly, and `(V A)^T = P (V A) P` holds to
-quadrature accuracy. No DSA: `dsa_plexk`'s operators are written for straight faces and P1.
+quadrature accuracy. `DSAPrecon` takes the gradients it needs from `gradient_quadrature`, on
+demand (`docs/dsa.md`, "Curved cells and the Q1 basis").
 
 **`UnstructuredCG`.** Continuous P1 (triangles/tets) or Q1 (quads/hexes) at the
 vertices with CONSISTENT SUPG: the whole residual is tested with `v + tau Omega . grad
