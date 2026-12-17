@@ -181,8 +181,11 @@ run_tests_short_serial:
 	./transportk -problem problems/slab_inf_medium.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 10
 	@echo "Test 1D slab, reflective face with one MatSetValuesCOO per term"
 	./transportk -problem problems/slab_st2_reflect_left.json -ksp_max_it 8 -ubolt_coo_two_call
+#
+# At 1e-9, not 1e-12: the streaming-only pmat is nearly singular here, so the
+# true residual stops at about 1e-11 of ||b|| and a tighter test counts rounding
 	@echo "Test 1D slab, matrix-free removal against the infinite-medium solution (all faces reflective)"
-	./transportk -problem problems/slab_inf_medium.json -matfree_removal -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 37
+	./transportk -problem problems/slab_inf_medium.json -matfree_removal -check_inf_medium -ksp_rtol 1e-9 -ksp_max_it 7
 #
 # The ghost-flux vacuum treatment (the default since Sep 2026; these files
 # still say "vacuum_treatment": "ghost_flux" explicitly, the oracle is theirs).
@@ -991,7 +994,7 @@ run_tests_short_parallel:
 	@echo "Test 1D slab, all faces reflective against the infinite-medium solution in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/slab_inf_medium.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 11
 	@echo "Test 1D slab, matrix-free removal against the infinite-medium solution in parallel"
-	$(MPIEXEC) -n 2 ./transportk -problem problems/slab_inf_medium.json -matfree_removal -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 37
+	$(MPIEXEC) -n 2 ./transportk -problem problems/slab_inf_medium.json -matfree_removal -check_inf_medium -ksp_rtol 1e-9 -ksp_max_it 8
 	@echo "Test 1D slab, ghost-flux vacuum faces against the infinite-medium solution in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/slab_inf_medium_ghost.json -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 8
 	@echo "Test 1D slab, diffusive regime without the DSA correction in parallel"
@@ -1081,7 +1084,7 @@ run_tests_short_parallel:
 	@echo "Test 2D box, DSA against the infinite-medium solution in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/box_50_inf_medium.json -precon_dsa -check_inf_medium -ksp_rtol 1e-12 -ksp_max_it 9
 	@echo "Test 2D crooked pipe benchmark without the DSA correction in parallel"
-	$(MPIEXEC) -n 2 ./transportk -problem problems/box_crooked_pipe.json -ksp_max_it 233
+	$(MPIEXEC) -n 2 ./transportk -problem problems/box_crooked_pipe.json -ksp_max_it 237
 	@echo "Test 2D crooked pipe benchmark with the DSA correction in parallel"
 	$(MPIEXEC) -n 2 ./transportk -problem problems/box_crooked_pipe.json -precon_dsa -ksp_max_it 9
 	@echo "Test 2D layered thick/thin benchmark without the DSA correction in parallel"

@@ -1,6 +1,6 @@
 # Pinned iteration counts
 
-`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-12-16, generated from its recipe lines (444 `transportk` lines, 272 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
+`tests/Makefile` is the ONLY source of truth for a pin: every solve recipe passes `-ksp_max_it <pin>`. This file tabulates those pins, one table per backend, as the Makefile has them on 2026-12-17, generated from its recipe lines (444 `transportk` lines, 272 distinct problem + option combinations; the `verify_*` lines have no pin, see `docs/dev/verification.md`). If a number here disagrees with the Makefile, the Makefile wins and this row is stale: re-pin in the Makefile first, then copy the number here.
 
 How to read the tables:
 - A pin is the count measured on the local opt arch (`arch-linux-c-opt`), exactly, unless the note column says a CI image needed more (the pin policy is in `docs/dev/testing.md`).
@@ -53,7 +53,7 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `slab_diffusive` |  | 23 | 23 | - | short |  |
 | `slab_diffusive` | `-precon_dsa` | 6 | 6 | - | short |  |
 | `slab_inf_medium` | `-check_inf_medium -ksp_rtol 1e-12` | 10 | 11 | - | short |  |
-| `slab_inf_medium` | `-matfree_removal -check_inf_medium -ksp_rtol 1e-12` | 37 | 37 | - | short | np=1: local opt 19, the 64-bit CI image 37; np=2: local opt 26, the CI images 36-37 (a near-singular streaming-only pmat whose true residual crawls its last decades at the rounding floor: the count is arch-sensitive) |
+| `slab_inf_medium` | `-matfree_removal -check_inf_medium -ksp_rtol 1e-9` | 7 | 8 | - | short | at 1e-12 it was below what the solve can reach (a near-singular streaming-only pmat): rounding decided the count, 7 to 41 or a GMRES breakdown at 60 |
 | `slab_inf_medium` | `-precon_dsa -check_inf_medium -ksp_rtol 1e-12` | 9 | 10 | - | short |  |
 | `slab_inf_medium_ghost` | `-check_inf_medium -ksp_rtol 1e-12` | 8 | 8 | - | short |  |
 | `slab_inf_medium_ghost` | `-matfree_removal -check_inf_medium -ksp_rtol 1e-12` | 18 | - | - | short | np=1: local opt 17, the 64-bit CI image 18 |
@@ -134,7 +134,7 @@ Not pins: `make baselines` captures these at `-ksp_max_it 200` and a refactor di
 | `box_80x40_st2` |  | 6 | 6 | - | full |  |
 | `box_80x40_st2` | `-matfree_removal` | 7 | - | - | full |  |
 | `box_80x40_st2` | `-precon_stream` | 7 | - | - | full |  |
-| `box_crooked_pipe` |  | 231 | 233 | - | short |  |
+| `box_crooked_pipe` |  | 231 | 237 | - | short | np=2: rounding picks between several AIR hierarchies (ties at the 0.5 strong threshold, through the DDC swaps), 220 to 237 with the problem in other length units; 237 on the local opt arch, 233 on the opt CI image |
 | `box_crooked_pipe` | `-precon_dsa` | 9 | 9 | - | short |  |
 | `box_crooked_pipe` | `-precon_dsa -dsa_consistent_d 0` | 30 | - | - | short |  |
 | `box_decades4` | `-matfree_removal -precon_ref_shift` | 52 | 52 | - | short |  |
