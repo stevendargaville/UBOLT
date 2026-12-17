@@ -9,9 +9,22 @@ This file is what is open. The finished phases' narratives, every postscript, th
 notes and the pre-restructure "Current state" paragraph are in `docs/dev/history.md`,
 verbatim; "Where the notes live" at the end maps the names code comments use onto it.
 
-## Current state (updated 2026-10-13)
+## Current state (updated 2026-12-16)
 
 ### Next up
+- Landed 2026-12-16: exactly curved 2D cells (`mesh.circles`, `mesh.refine`) and the Q1
+  basis (`mesh.basis`) on the DG backend. Q1 keeps the thick limit on quads, where P1
+  locks. Open follow-ups:
+  - [x] DSA on this geometry, landed the same day: the DG1 interior penalty form with its integrals by
+    quadrature (DG0 too). Thick pure scattering 43 -> 15 on the box and 40 -> 14 on the annulus at 10 mean
+    free paths a cell (GMRES restart 200), flat under refinement. docs/dsa.md, "Curved cells and the Q1 basis".
+  - [ ] Its inner solve in very thick cells: one GAMG V-cycle takes 33-120 iterations at 100-300 mean free
+    paths a cell where an exact solve takes 5-10 (P1 and straight cells too). Solving to 0.1 under FGMRES
+    mostly fixes it (docs/dsa.md). Untried: a two-level solve with a continuous Q1 coarse space, which Q1
+    contains and P1 on quads does not.
+  - [ ] C5G7 with exact pins: the geometry and the DSA are here, the mesh and an eigenvalue
+    mode are not.
+  - [ ] 3D (cylinders): Q1 has 8 functions there, over `ElementBlockInverse::MAX_BLOCK`.
 - Upscatter is in (Oct 2026): the driver's group sweep repeats over the thermal groups
   (from the first group anything upscatters into) as a block Gauss-Seidel outer
   iteration, warm-starting each group's KSP from its last psi and stopping on an
@@ -89,6 +102,14 @@ verbatim; "Where the notes live" at the end maps the names code comments use ont
 
 ### Landed, newest first
 One line each; the full item is in docs/dev/history.md under the phase named.
+- 2026-12-16 Output files hold the discrete solution itself: P1 and Q1 inside each cell, exact circles drawn
+  curved, the structured backends as cells rather than points half a cell off. No history entry:
+  docs/architecture.md ("Output") is the full item.
+- 2026-12-16 The plex DSA extended to exact circles and the Q1 basis, where `-precon_dsa` was refused: thick
+  box 43 -> 15. No history entry: docs/dsa.md ("Curved cells and the Q1 basis") is the full item.
+- 2026-12-16 Exactly circular cells and the Q1 basis on the DG backend (2D quads): thick pure-scattering box
+  at 125 mean free paths a cell, P1 51% off diffusion, Q1 2%. No history entry: docs/architecture.md
+  ("quadrature geometry") and docs/dev/verification.md ("Curved cells and the Q1 basis") are the full item.
 - 2026-09-29 Clean-up refactor after the merge wave (branch
   `claude/ubolt-review-refactor-c95859`): 2D/3D structured backends on one template,
   `PlexDiscretisation` base, one quadrature type for the plex backends, DSA split into a

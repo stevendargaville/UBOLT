@@ -13,7 +13,8 @@ PetscErrorCode UnstructuredDG::create_mesh(MPI_Comm comm, const PlexMeshSpec &me
 {
    PetscFunctionBeginUser;
 
-   PetscCall(create_plex_mesh(comm, mesh, PETSC_TRUE, PETSC_FALSE));
+   PetscCall(create_plex_mesh(comm, mesh, PETSC_TRUE, PETSC_FALSE, &patches_));
+   if (!mesh.circles.empty()) PetscCall(locate_patch_cells(mesh.refine));
    // The mesh decides the global cell count - count once, cached
    PetscCall(CountOwnedPoints(dm_, comm_, c_start_, c_end_, &n_global_cells_));
 
@@ -222,7 +223,7 @@ static PetscErrorCode OrthonormalGradients(PetscInt dim, PetscInt c, PetscReal v
 // The layout, the geometry, the BC classification and the COO sparsity
 // This happens on the host but we only need to do it once
 PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &quad, const BCSpec &bcs, \
-   PetscInt order)
+   PetscInt order, DGBasis basis)
 {
    PetscSection sec = NULL, gsec = NULL;
    DMLabel face_sets = NULL;
@@ -247,6 +248,14 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
 
    PetscCheck(order == 0 || order == 1, comm_, PETSC_ERR_ARG_OUTOFRANGE, "the unstructured backend is " \
       "DG0 or DG1, was asked for order %" PetscInt_FMT, order);
+   PetscCheck(basis == DGBasis::P || order == 1, comm_, PETSC_ERR_ARG_INCOMP, "the Q basis is order 1's");
+   // Circles gave the cells their patches in create_mesh
+   const PetscBool curved = (PetscBool)!patches_.empty();
+   quadrature_ = (PetscBool)(curved || basis == DGBasis::Q || force_quadrature_);
+   PetscCheck(!quadrature_ || dim_ == 2, comm_, PETSC_ERR_SUP, "the Q1 basis is 2D only (in 3D it has 8 functions, " \
+      "more than ElementBlockInverse takes)");
+   PetscCheck(!quadrature_ || bcs.ghost_flux_vacuum(), comm_, PETSC_ERR_SUP, "circles and the Q1 basis take the " \
+      "ghost-flux vacuum treatment only - drop \"vacuum_treatment\": \"dirichlet_cell\"");
    // A cell with several dofs has no one row to make the identity, and a DG
    // face flux IS the ghost-flux inflow - see the header
    PetscCheck(order == 0 || bcs.ghost_flux_vacuum(), comm_, PETSC_ERR_SUP, "DG1 takes the ghost-flux " \
@@ -261,7 +270,14 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
    const PetscScalar *omega = quad.omega_host();
    const PetscInt *reflect[3] = {quad.reflect_host(0), quad.reflect_host(1), quad.reflect_host(2)};
    order_ = order;
-   n_basis_ = (order == 0) ? 1 : dim + 1;
+   basis_ = basis;
+   n_basis_ = (order == 0) ? 1 : (basis == DGBasis::Q ? 4 : dim + 1);
+   // On a straight-sided quad 3 points integrate every Q1 product exactly. A
+   // rational map has no exact rule: 8 is round-off from 45 degrees of arc per
+   // cell down, and an unrefined coarse mesh, where a cell can turn through 90
+   // or more, takes twice that
+   n_face_quad_ = !curved ? 3 : (cell_h_ < 1.0 ? 8 : 16);
+   if (quadrature_ && !curved) PetscCall(straight_patches());
    const PetscInt nb = n_basis_;
    // The discretisation decides the spatial dofs per cell, like the
    // decomposition, and it has to be in the phase space before the layout check
@@ -439,14 +455,33 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
    BoundaryRows rows;
    rows.reset(local_rows, ghost);
 
-   if (order == 1) {
+   if (order == 1 || quadrature_) {
 
       // DG1: the basis, the fan geometry and the face matrices first - the
       // ghost inflow below reads the basis at the face centroids
       std::vector<PetscScalar> face_own, face_up, basis_grad;
       std::vector<PetscReal> face_basis_value;
-      PetscCall(build_dg1_geometry(face_own, face_up, basis_grad, face_basis_value, bcs, &failed, message, \
+      if (quadrature_) PetscCall(build_quadrature_geometry(bcs, &failed, message, sizeof(message)));
+      else PetscCall(build_dg1_geometry(face_own, face_up, basis_grad, face_basis_value, bcs, &failed, message, \
          sizeof(message)));
+
+      // Does the angle come in anywhere along the face - on an arc it can come
+      // in on one part and leave on another. Round-off on a face it is tangent
+      // to is not coming in: that coefficient is left out
+      const PetscInt nq = n_face_quad_;
+      auto quad_flux = [&](PetscInt a, PetscInt kq) -> PetscReal {
+         const PetscReal s = PetscRealPart(FaceFlux(omega, a, face_quad_n_h_.data(), kq));
+         const PetscScalar *n = &face_quad_n_h_[3 * kq];
+         const PetscReal size = PetscAbsScalar(n[0]) + PetscAbsScalar(n[1]);
+         return (PetscAbsReal(s) > 1e-14 * size) ? s : 0.0;
+      };
+      auto comes_in = [&](PetscInt a, PetscInt kf) -> PetscBool {
+         if (!quadrature_) return (PetscBool)(PetscRealPart(FaceFlux(omega, a, face_nA_h_.data(), kf)) < 0.0);
+         for (PetscInt q = 0; q < nq; q++) {
+            if (quad_flux(a, kf * nq + q) < 0.0) return PETSC_TRUE;
+         }
+         return PETSC_FALSE;
+      };
 
       // No BC rows: every face is a face flux. Per row, n_basis slots per face
       // in cone order - the upwind cell's basis j on an interior inflow face,
@@ -468,8 +503,7 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
 
                for (PetscInt lf = 0; lf < n_faces; lf++) {
                   const PetscInt kf = k0 + lf;
-                  const PetscScalar s = FaceFlux(omega, a, face_nA_h_.data(), kf);
-                  const PetscBool inflow = (PetscBool)(PetscRealPart(s) < 0.0);
+                  const PetscBool inflow = comes_in(a, kf);
                   const PetscBool interior = (PetscBool)(face_neighbour_row_h_[kf] >= 0);
                   const PetscBool reflective = (PetscBool)(!interior && \
                      bcs.type(face_label_h_[kf]) == BCType::REFLECT);
@@ -489,7 +523,16 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
                   const BCFace bc = bcs.face(face_label_h_[kf]);
                   PetscReal t[2] = {0.0, 0.0};
                   const PetscInt n_t = FaceWindowCoords(&face_centroid[3 * kf], face_axis[kf], dim, t);
-                  if (InWindow(bc, t, n_t)) rows.ghost_inflow[r] += -s / volume_h_[k] * \
+                  if (!InWindow(bc, t, n_t)) continue;
+                  if (quadrature_) {
+                     PetscScalar in = 0.0;
+                     for (PetscInt q = 0; q < nq; q++) \
+                        in -= PetscMin(quad_flux(a, kf * nq + q), 0.0) * face_quad_own_h_[(kf * nq + q) * nb + i];
+                     rows.ghost_inflow[r] += in * ((PetscScalar)bc.inflow / sum_weights);
+                     continue;
+                  }
+                  const PetscScalar s = FaceFlux(omega, a, face_nA_h_.data(), kf);
+                  rows.ghost_inflow[r] += -s / volume_h_[k] * \
                      face_basis_value[kf * nb + i] * ((PetscScalar)bc.inflow / sum_weights);
                }
 
@@ -509,20 +552,22 @@ PetscErrorCode UnstructuredDG::create(PhaseSpace &ps, const AngularQuadrature &q
          }
       }
 
-      // The device copies of the DG1 geometry StreamingTermDG1 reads
-      face_own_d_ = PetscScalarKokkosView("face_own_d", face_own.size());
-      face_up_d_ = PetscScalarKokkosView("face_up_d", face_up.size());
-      basis_grad_d_ = PetscScalarKokkosView("basis_grad_d", basis_grad.size());
-      PetscScalarKokkosViewHostUnmanaged face_own_h(face_own.data(), face_own.size());
-      PetscScalarKokkosViewHostUnmanaged face_up_h(face_up.data(), face_up.size());
-      PetscScalarKokkosViewHostUnmanaged basis_grad_h(basis_grad.data(), basis_grad.size());
-      // The host buffers move into members below, so they outlive the copies
-      Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), face_own_d_, face_own_h);
-      Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), face_up_d_, face_up_h);
-      Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), basis_grad_d_, basis_grad_h);
-      face_own_h_ = std::move(face_own);
-      face_up_h_ = std::move(face_up);
-      basis_grad_h_ = std::move(basis_grad);
+      if (!quadrature_) {
+         // The device copies of the DG1 geometry StreamingTermDG1 reads
+         face_own_d_ = PetscScalarKokkosView("face_own_d", face_own.size());
+         face_up_d_ = PetscScalarKokkosView("face_up_d", face_up.size());
+         basis_grad_d_ = PetscScalarKokkosView("basis_grad_d", basis_grad.size());
+         PetscScalarKokkosViewHostUnmanaged face_own_h(face_own.data(), face_own.size());
+         PetscScalarKokkosViewHostUnmanaged face_up_h(face_up.data(), face_up.size());
+         PetscScalarKokkosViewHostUnmanaged basis_grad_h(basis_grad.data(), basis_grad.size());
+         // The host buffers move into members below, so they outlive the copies
+         Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), face_own_d_, face_own_h);
+         Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), face_up_d_, face_up_h);
+         Kokkos::deep_copy(PetscGetKokkosExecutionSpace(), basis_grad_d_, basis_grad_h);
+         face_own_h_ = std::move(face_own);
+         face_up_h_ = std::move(face_up);
+         basis_grad_h_ = std::move(basis_grad);
+      }
 
    } else {
 
@@ -771,7 +816,7 @@ PetscErrorCode UnstructuredDG::build_dg1_geometry(std::vector<PetscScalar> &face
       for (PetscInt kf = cell_face_offset_h_[k]; kf < cell_face_offset_h_[k + 1]; kf++) {
 
          const PetscInt f = cone[kf - cell_face_offset_h_[k]];
-         PetscReal fvm_area = 0.0, fref[3] = {0.0, 0.0, 0.0}, area = 0.0, xf[3], Cf[9];
+         PetscReal fvm_area = 0.0, fref[3] = {0.0, 0.0, 0.0}, area = 0.0, xf[3] = {0.0}, Cf[9] = {0.0};
          PetscCall(DMPlexComputeCellGeometryFVM(dm_, f, &fvm_area, fref, NULL));
          PetscCall(FaceMoments(dm_, csec, coords, dim, f, fref, &area, xf, Cf));
          if (!(PetscAbsReal(area - fvm_area) <= 1e-8 * fvm_area)) PetscCall(RecordFailure(failed, message, len, \
@@ -873,6 +918,93 @@ PetscErrorCode UnstructuredDG::scalar_flux_gradient_from_phi(const PetscScalar2D
       grad[d] = PetscScalarKokkosView("scalar_flux_grad_d", ps_.local_cells);
       ScalarFluxGradientKernel(grad[d], phi_d, basis_grad_d_, n_basis_, d, ps_.local_cells);
    }
+
+   PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+PetscErrorCode UnstructuredDG::output_cells(std::vector<PetscInt> &type, std::vector<PetscInt> &offset, \
+   std::vector<PetscReal> &x, std::vector<PetscReal> &value) const
+{
+   // VTK's own numbers for its cell types
+   constexpr PetscInt VTK_TRI = 5, VTK_QUAD = 9, VTK_TET = 10, VTK_HEX = 12, VTK_PRISM = 13, VTK_PYR = 14, \
+      VTK_BIQUADRATIC = 28;
+   const PetscInt nb = n_basis_, local_cells = (PetscInt)paint_point_.size();
+
+   PetscFunctionBeginUser;
+
+   PetscCall(ps_.check_decomposed());
+   type.resize(local_cells);
+   offset.assign(1, 0);
+   x.clear();
+   value.clear();
+
+   if (quadrature_) {
+      // Corners anticlockwise, then the edges' middles from the first edge, then
+      // the middle of the cell
+      static const PetscReal uv[9][2] = {{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {0.5, 0.0}, {1.0, 0.5}, \
+         {0.5, 1.0}, {0.0, 0.5}, {0.5, 0.5}};
+      for (PetscInt k = 0; k < local_cells; k++) {
+         type[k] = VTK_BIQUADRATIC;
+         for (PetscInt p = 0; p < 9; p++) {
+            PetscReal xp[2], xu[2], xv[2], phi[MAX_NB], grad[MAX_NB][2];
+            eval_basis(paint_point_[k] - c_start_, uv[p], xp, xu, xv, phi, grad);
+            x.insert(x.end(), {xp[0], xp[1], 0.0});
+            value.insert(value.end(), phi, phi + nb);
+         }
+         offset.push_back(offset.back() + 9);
+      }
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   PetscSection csec = NULL;
+   Vec coords_vec = NULL;
+   const PetscScalar *coords = nullptr;
+   PetscInt v_start = 0, v_end = 0;
+   PetscCall(DMPlexGetDepthStratum(dm_, 0, &v_start, &v_end));
+   PetscCall(DMGetCoordinateSection(dm_, &csec));
+   PetscCall(DMGetCoordinatesLocal(dm_, &coords_vec));
+   PetscCall(VecGetArrayRead(coords_vec, &coords));
+   for (PetscInt k = 0; k < local_cells; k++) {
+      DMPolytopeType ct;
+      PetscInt *closure = nullptr, n_closure = 0, n = 0, vertex[8];
+      PetscCall(DMPlexGetCellType(dm_, paint_point_[k], &ct));
+      switch (ct) {
+      case DM_POLYTOPE_TRIANGLE: type[k] = VTK_TRI; break;
+      case DM_POLYTOPE_QUADRILATERAL: type[k] = VTK_QUAD; break;
+      case DM_POLYTOPE_TETRAHEDRON: type[k] = VTK_TET; break;
+      case DM_POLYTOPE_HEXAHEDRON: type[k] = VTK_HEX; break;
+      case DM_POLYTOPE_TRI_PRISM: type[k] = VTK_PRISM; break;
+      case DM_POLYTOPE_PYRAMID: type[k] = VTK_PYR; break;
+      default: SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "no VTK cell for a %s", DMPolytopeTypes[ct]);
+      }
+      PetscCall(DMPlexGetTransitiveClosure(dm_, paint_point_[k], PETSC_TRUE, &n_closure, &closure));
+      for (PetscInt i = 0; i < 2 * n_closure; i += 2) {
+         if (closure[i] < v_start || closure[i] >= v_end) continue;
+         PetscCheck(n < 8, PETSC_COMM_SELF, PETSC_ERR_PLIB, "a cell has more than 8 vertices");
+         vertex[n++] = closure[i];
+      }
+      PetscCall(DMPlexRestoreTransitiveClosure(dm_, paint_point_[k], PETSC_TRUE, &n_closure, &closure));
+      // Plex's vertex order to VTK's
+      PetscCall(DMPlexReorderCell(dm_, paint_point_[k], vertex));
+      for (PetscInt p = 0; p < n; p++) {
+         PetscReal xp[3] = {0.0, 0.0, 0.0};
+         PetscInt off = 0;
+         PetscCall(PetscSectionGetOffset(csec, vertex[p], &off));
+         for (PetscInt d = 0; d < dim_; d++) xp[d] = PetscRealPart(coords[off + d]);
+         x.insert(x.end(), xp, xp + 3);
+         // Linear with a zero mean, so zero at the centroid
+         value.push_back(1.0);
+         for (PetscInt i = 1; i < nb; i++) {
+            PetscReal phi = 0.0;
+            for (PetscInt d = 0; d < dim_; d++) phi += PetscRealPart(basis_grad_h_[(k * nb + i) * 3 + d]) * (xp[d] - centroid_h_[3 * k + d]);
+            value.push_back(phi);
+         }
+      }
+      offset.push_back(offset.back() + n);
+   }
+   PetscCall(VecRestoreArrayRead(coords_vec, &coords));
 
    PetscFunctionReturn(PETSC_SUCCESS);
 }

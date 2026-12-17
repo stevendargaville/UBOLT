@@ -3,7 +3,7 @@
 What each check that is NOT a pinned iteration count proves: the `verify_*` drivers, the in-driver oracles (`-check_inf_medium`, `-check_matfree`, `-check_ref_shift`), the identity recipes, and the guards checked by hand. Pass/fail policy is in `docs/dev/testing.md`; the pins are in `tests/Makefile` (tabulated in `docs/dev/iteration_counts.md`).
 This text moved here from `docs/dev/testing.md` (Sep 2026) and keeps its cross-references: a count table or a dated story ("see the DSA section", "the table below", "Unstructured iteration counts", "Switching the default", "Ghost-flux reflective faces", "DSA with voids", "Voids") resolves in `docs/dev/history.md`, Testing history; "DMDA layout" is in `docs/dev/testing.md`; "above" / "below" may point into either.
 
-Where they run: every `verify_*` driver runs serially in `make check` (`run_check`); in `run_tests_short_parallel` `verify_quadraturek` runs at `-n 2`, `verify_2dk` / `verify_3dk` at `-n 2` and `-n 4` with `-skip_reference` (the reference matrices are serial-only), and `verify_plexk` / `verify_cgk` at `-n 2` and `-n 4`; `run_tests_short_serial` repeats `verify_quadraturek`, `verify_2dk` and `verify_3dk`.
+Where they run: every `verify_*` driver runs serially in `make check` (`run_check`); in `run_tests_short_parallel` `verify_quadraturek` runs at `-n 2`, `verify_2dk` / `verify_3dk` at `-n 2` and `-n 4` with `-skip_reference` (the reference matrices are serial-only), and `verify_plexk` / `verify_cgk` / `verify_curvedk` at `-n 2` and `-n 4`; `run_tests_short_serial` repeats `verify_quadraturek`, `verify_2dk` and `verify_3dk`.
 
 ## Quadrature verification
 `tests/verify_quadraturek` checks the angular quadratures in isolation, and it exists
@@ -498,6 +498,44 @@ constant mapped to `V sigma_a` on every node off the vacuum boundary (zero in
 the void - it is a conductor, not a hole), and a residual on the cells left of
 the void corrected on the cells right of it (~1/3 of the peak), where the mask
 gives zero (to 1e-12: the inner GAMG's aggregates can straddle the void).
+
+## Curved cells and the Q1 basis
+`tests/verify_curvedk`, serially in `run_check` and at `-n 2` and `-n 4` in
+`run_tests_short_parallel` (measured values: 16 Dec 2026, opt arch).
+
+1. **Exact geometry** on the annulus and the disc-in-a-square mesh at 0 to 3 refinements:
+   cell areas summing to the true areas (<= 1.3e-14, tol 1e-12), boundary points on their
+   circle, every cell's normals closing, and Cell Sets / Face Sets inherited by every
+   refined cell and boundary face.
+2. **The affine backend again**: on a box with reflective faces the quadrature geometry
+   gives `StreamingTermDG1`'s matrix and inflow rhs (1e-15 relative).
+3. **`(V A)^T = P (V A) P`** with two-way faces present (a check that there are some), and
+   `add_diagonal` against the matrix bitwise.
+4. **Exactness through a solve**: a constant on every basis, a linear field on P1 (linear
+   in x on curved cells too), and the constant through the library's own rhs with scatter.
+5. **Order** on the annulus, L2 over space and angle on 128 -> 512 cells: Q1 1.93, P1 1.96
+   (min 1.8), DG0 0.95 (min 0.8).
+6. **Optically thick quads**, pure scatter against diffusion: 8x8 box at 125 mean free
+   paths a cell, P1 0.51 and Q1 0.020; the two-cell annulus at 500, P1 0.46 and Q1 0.26
+   (the coarse mesh's own error). Both sides are pinned, so a P1 that stopped locking would
+   be noticed too.
+7. **The DSA's matrix** (`DSAPrecon`): on a box the affine backend's own, P1 and DG0
+   (1e-15 relative). On the annulus and the disc, symmetric, and an interior cell's rows
+   applied to a constant (every basis) or a linear field (P1; Q1 on the box) leave only
+   `V sigma_a u` (2e-15), which puts the face matrices, both cells' gradients and the
+   normals against the divergence theorem on curved cells. Q1 on curved cells holds no
+   linear field, so there `v^T D u` is compared with `int D grad u . grad v + sigma_a u v`
+   for two smooth functions: order 2.01 (min 1.8) on 128 -> 512 cells. That check gives
+   the DSA natural (reflective) boundaries: a vacuum face's terms are not in that integral.
+8. **The output files hold the solution**, read back from the file on rank 0. P1 (affine 2D
+   quads, triangles and hexes, and circles) and Q1 on a box give a linear field at every point
+   (<= 3e-15); Q1 on the annulus a smooth field at second order (2.01); DG0 there is cell data.
+   Each cell is there once, the cells' area is the domain's (so the points are in VTK's
+   order), and the circle's points are on it. The structured backends in 1D, 2D and 3D, `.vts` and
+   `.vtr`: the cells fill the box, each with its own value.
+9. **Error paths**: a circle no edge lies on, Q1 on triangles, a reflective arc, the affine
+   streaming term on this geometry, a cell with three nearly half-circle edges, and a file that cannot be
+   opened or written, which has to be an error on every rank.
 
 ## CG-SUPG verification
 The CG-SUPG backend (`UnstructuredCG` + `terms_cg.hpp`, Phase 6b) is checked by

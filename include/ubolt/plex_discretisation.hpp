@@ -50,8 +50,11 @@ protected:
    // DMSetFromOptions: the mesh must not be resized out from under the phase
    // space. Partitioned by PETSc's "simple" partitioner (deterministic, no
    // external package), overridable with -petscpartitioner_type
+   // patches, if given, takes the coarse mesh's exact patches when the spec has
+   // circles (every rank gets all of them): a cell's is the one its
+   // "ubolt_patch" label names. Without it circles are an error
    PetscErrorCode create_plex_mesh(MPI_Comm comm, const PlexMeshSpec &mesh, PetscBool use_cone, \
-      PetscBool use_closure);
+      PetscBool use_closure, std::vector<PatchMap2D> *patches = nullptr);
 
    PetscInt dim_ = 0;
    // Height-0 point range of the local (overlapped) mesh

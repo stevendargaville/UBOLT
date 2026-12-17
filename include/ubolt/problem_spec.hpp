@@ -8,6 +8,7 @@
 #include "ubolt/structured_fd_2d.hpp"
 #include "ubolt/structured_fd_3d.hpp"
 #include "ubolt/plex_mesh_spec.hpp"
+#include "ubolt/unstructured_dg.hpp"
 #include <map>
 #include <string>
 #include <vector>
@@ -50,13 +51,16 @@ public:
    // The DG order, 0 (one dof per cell) or 1 (linear); always 1 on CG-SUPG
    // (P1/Q1) and 0 on the structured backends
    PetscInt order = 0;
+   // DG order 1 only: "p1" (the default) or "q1", 2D quads (DGBasis)
+   DGBasis basis = DGBasis::P;
    // CG-SUPG only: the thin-cell parameter, tau = min(1 / sigma_t, h / zeta)
    PetscReal supg_zeta = 0.5;
    // The mesh: n_cells / lengths on every structured mesh and an unstructured
    // box (only the first `dimension` axes mean anything), or on an
    // unstructured mesh a file PETSc reads, resolved relative to the problem
    // file's directory exactly as a materials path is (n_cells / lengths then
-   // stay 0). simplex and file are unstructured only
+   // stay 0). simplex and file are unstructured only, refine and circles the DG
+   // backend's
    PlexMeshSpec mesh;
    // The SN order, NOT the ordinate count: how many ordinates an order is, is
    // the quadrature's business and differs by dimension (S4 is 4 ordinates in

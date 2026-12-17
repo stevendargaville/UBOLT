@@ -46,12 +46,6 @@ PetscErrorCode StructuredFD2D::create(MPI_Comm comm, PhaseSpace &ps, PetscInt n_
    local_cells_y_ = patch.m[1];
    ps.local_cells = patch.local_cells();
 
-   // Node (i, j) sits at (i dx, j dy), for output only (the VTK writer). A
-   // single-node direction has no spacing (PETSc would divide by n - 1), so
-   // that degenerate grid keeps no coordinates
-   if (n_cells_x > 1 && n_cells_y > 1) PetscCall(DMDASetUniformCoordinates(dm_, \
-      0.0, length_x - length_x / n_cells_x, 0.0, length_y - length_y / n_cells_y, 0.0, 0.0));
-
    PetscCall(DMGetLocalToGlobalMapping(dm_, &ltog_map));
    PetscCall(ISLocalToGlobalMappingGetIndices(ltog_map, &ltog));
    PetscCall(CheckDALayout<2>(dm_, ps, ltog, patch));

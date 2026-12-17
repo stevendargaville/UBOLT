@@ -364,6 +364,7 @@ struct Backend {
    StreamingTerm3D streaming_3d;
    StreamingTermDG0 streaming_dg0;
    StreamingTermDG1 streaming_dg1;
+   StreamingTermDGQuadrature streaming_dgq;
 
    const AngularQuadrature *quad = NULL;
    Discretisation *disc = NULL;
@@ -444,7 +445,7 @@ static PetscErrorCode BuildBackend(const ProblemSpec &spec, Backend &be)
       if (spec.backend == BackendKind::UNSTRUCTURED_DG) {
          PetscCall(be.dg.create_mesh(comm, spec.mesh));
          PetscCall(be.ps.create(comm, be.dg.n_global_cells(), n_angles, n_groups));
-         PetscCall(be.dg.create(be.ps, *be.quad, spec.bcs, spec.order));
+         PetscCall(be.dg.create(be.ps, *be.quad, spec.bcs, spec.order, spec.basis));
          plex = &be.dg;
       } else {
          PetscCall(be.cg.create_mesh(comm, spec.mesh));
@@ -461,8 +462,12 @@ static PetscErrorCode BuildBackend(const ProblemSpec &spec, Backend &be)
       else PetscCall(plex->paint_boxes(bg, spec.boxes_3d, be.mat_id_d));
       be.disc = plex;
       // The DG streaming term is per order, like the structured ones are per
-      // dimension: it owns the slot convention
-      if (spec.backend == BackendKind::UNSTRUCTURED_DG && spec.order == 1) {
+      // dimension: it owns the slot convention. Circles or the Q1 basis put the
+      // backend on quadrature geometry, whose term serves either order
+      if (spec.backend == BackendKind::UNSTRUCTURED_DG && be.dg.uses_quadrature()) {
+         PetscCall(be.streaming_dgq.create(be.ps, be.dg));
+         be.streaming = &be.streaming_dgq;
+      } else if (spec.backend == BackendKind::UNSTRUCTURED_DG && spec.order == 1) {
          PetscCall(be.streaming_dg1.create(be.ps, be.dg));
          be.streaming = &be.streaming_dg1;
       } else if (spec.backend == BackendKind::UNSTRUCTURED_DG) {
@@ -1253,8 +1258,8 @@ int main(int argc, char **args) {
 
             PetscCall(UboltFillCellSource(spec.materials, be.mat_id_d, g, cell_source_d));
             std::vector<UboltCellField> extra = {{"sigma_t", xs.sigma_t(g)}, {"source", cell_source_d}};
-            // DG1: scalar_flux is the cell average, so the slope rides along
-            // and the file carries the whole linear solution
+            // DG1: scalar_flux is the whole solution in each cell; its slope
+            // rides along as per-cell fields
             std::vector<PetscScalarKokkosView> grad;
             if (spec.backend == BackendKind::UNSTRUCTURED_DG && spec.order == 1) {
                static const char *grad_names[3] = {"scalar_flux_grad_x", "scalar_flux_grad_y", "scalar_flux_grad_z"};

@@ -263,13 +263,11 @@ rather than filling it through COO, the way PFLARE does:
   the layout, the decomposition and (in 2D) the global indices, but creates **no** solver
   objects, so there is nothing for `-dm_mat_type`/`-dm_vec_type` to reach and they are not
   needed. The vectors that DO come through a DM never reach pflare: `CheckDALayout` creates
-  a transient global vector to read the ownership range; the backends put mesh coordinates
-  on their DMDA (a host vector held by the coordinate DM, read only by output); and the
-  scalar flux VTK writer creates a host global vector from a dof-1 compatible DMDA purely
-  to hand to the viewer. The DMPlex backends are the same: `CheckPlexStratumLayout` creates a
-  transient global vector off the backend's section only to read the ownership range, and
-  the `.vtu` path writes host global vectors on a dof-1 `DMClone` of the mesh. If a later phase starts creating matrices or vectors through the
-  DM *for the solve*, it has to set the types on the DM (or run with
+  a transient global vector to read the ownership range, and nothing else. The DMPlex
+  backends are the same: `CheckPlexStratumLayout` creates a transient global vector off the
+  backend's section only to read the ownership range, and the DG0 and CG `.vtu` path writes
+  host vectors on a dof-1 `DMClone` of the mesh. If a later phase starts creating matrices
+  or vectors through the DM *for the solve*, it has to set the types on the DM (or run with
   `-dm_mat_type aijkokkos -dm_vec_type kokkos`) or pflare will silently fall back to the
   CPU paths.
 - `PFLARE_KOKKOS_DEBUG=1` makes pflare run CPU and Kokkos paths side by side and abort on

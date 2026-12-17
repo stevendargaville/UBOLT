@@ -160,6 +160,53 @@ orthonormal modal basis, one unknown per (cell, basis) node:
   cell-average (DG0-on-DG1) operator this replaced lacked; it did nothing on the quad box.
 - The matrix carries block size n_basis, so GAMG aggregates a cell's nodes together.
 
+### Curved cells and the Q1 basis
+
+On quadrature geometry (`UnstructuredDG::uses_quadrature()`: circles, or Q1) the form is the
+same and so is the assembly loop. What changes is that `grad phi` varies over a cell and `n`
+along a face, so the products above become integrals, taken once at create with the
+transport's own face points:
+
+- `g_j m_i -> int_f phi_i^c grad phi_j^c . n`, `gn_j m_i -> int_f phi_i^c grad phi_j^n . n`,
+  `g_i F_up(0, j) -> int_f grad phi_i^c . n phi_j^n`, and the volume term's gradient
+  product its cell mean. `UnstructuredDG::gradient_quadrature` evaluates the gradients, on
+  demand: a run without the DSA does not pay for them.
+- h is twice the centroid's distance to the face's tangent line AVERAGED over the face. On
+  a straight face that is the plane distance used above, and by the divergence theorem
+  h times the face's length still sums to four volumes over a cell. Lengths are true arc
+  lengths, in the void chord's S too. A centroid outside one of its faces is an error.
+- C stays 4: from 2 to 8 the counts move by at most two with an exact inner solve. At 1.5
+  GAMG breaks down on a disc 100 times thinner than its surroundings.
+- DG0 on curved cells is the two-point flux with those lengths and distances, and the
+  half-range current averaged over the arc.
+
+### The inner solve in thick cells
+
+In the thick limit the penalty sits at its 1/4 floor while `D / h` goes to zero, so the jumps
+become far stiffer than the diffusion. The form is still the right one, but a single GAMG
+V-cycle inverts it less and less well. Pure scattering on Q1 (S4, 16 Dec 2026, opt arch),
+iterations without DSA / with it / with an exact (LU) inner solve, at `-ksp_gmres_restart 200`:
+
+| mean free paths a cell | 8x8 box | annulus, 4 cells across | disc 100x thinner than its square |
+|---|---|---|---|
+| 1 | 12 / 8 / 7 | 11 / 9 / 7 | 27 / 16 / 9 |
+| 10 | 43 / 15 / 7 | 40 / 14 / 7 | 176 / 38 / 17 |
+| 100 | 81 / 34 / 5 | 78 / 33 / 5 | fails / 88 / 10 |
+| 300 | 94 / 43 / 5 | 76 / 43 / 5 | fails / 120 / 8 |
+
+At the default restart of 30 the runs without DSA stall (81, 973 and 1658 on the box's last three
+rows) and the disc's with it take 41, 164 and 267, so compare at a long restart.
+
+P1 behaves the same way, on straight cells too. The counts do not grow under refinement (the box
+at `sigma_t = 80`, 8 to 64 cells a side: 15, 14, 13, 13). For cells of tens of mean free
+paths or more, iterate on the diffusion solve, which makes the preconditioner variable and so
+needs a flexible outer method:
+
+    -ksp_type fgmres -dsa_ksp_type cg -dsa_ksp_rtol 0.1 -dsa_ksp_max_it 100
+
+That takes the 100 mean free path row to 10 / 11 / 36. Smoother options alone (SOR, block
+Jacobi, more Chebyshev steps, no aggressive coarsening) recover only part of it.
+
 ## The CG-SUPG operator (UnstructuredCG)
 
 The diffusion unknown lives where the transport's does, one per VERTEX, and D_diff is the

@@ -103,8 +103,10 @@ OBJS := $(SRCDIR)/sn_quadraturek.o \
 		  $(SRCDIR)/structured_fd_1dk.o \
 		  $(SRCDIR)/structured_fd_2dk.o \
 		  $(SRCDIR)/structured_fd_3dk.o \
+		  $(SRCDIR)/patch_mapk.o \
 		  $(SRCDIR)/plex_discretisationk.o \
 		  $(SRCDIR)/unstructured_dgk.o \
+		  $(SRCDIR)/unstructured_dg_quadk.o \
 		  $(SRCDIR)/unstructured_cgk.o \
 		  $(SRCDIR)/material_speck.o \
 		  $(SRCDIR)/problem_speck.o \
@@ -139,15 +141,15 @@ $(SRCDIR)/problem_speck.o: $(SRCDIR)/external/nlohmann/json.hpp
 # declares the dependency by hand
 $(SRCDIR)/sn_quadraturek.o: $(SRCDIR)/sn_lqn_table.hpp
 # And the plumbing the backends share - internal, under src/ for the same reason
-$(SRCDIR)/plex_discretisationk.o $(SRCDIR)/unstructured_dgk.o $(SRCDIR)/unstructured_cgk.o: $(SRCDIR)/plex_commonk.hpp
+$(SRCDIR)/plex_discretisationk.o $(SRCDIR)/unstructured_dgk.o $(SRCDIR)/unstructured_dg_quadk.o $(SRCDIR)/unstructured_cgk.o: $(SRCDIR)/plex_commonk.hpp
 $(SRCDIR)/structured_fd_1dk.o $(SRCDIR)/structured_fd_2dk.o $(SRCDIR)/structured_fd_3dk.o: $(SRCDIR)/structured_fd_commonk.hpp
 # And the DSA's per-backend operator interface
 $(SRCDIR)/dsak.o $(SRCDIR)/dsa_structuredk.o $(SRCDIR)/dsa_plexk.o $(SRCDIR)/dsa_cgk.o: $(SRCDIR)/dsa_operatork.hpp
 
 # Define a variable containing all the tests
-export TEST_TARGETS = transportk verify_2dk verify_3dk verify_quadraturek verify_plexk verify_cgk
+export TEST_TARGETS = transportk verify_2dk verify_3dk verify_quadraturek verify_plexk verify_cgk verify_curvedk
 # Define a variable containing all the tests that the make check runs
-export CHECK_TARGETS = transportk verify_2dk verify_3dk verify_quadraturek verify_plexk verify_cgk
+export CHECK_TARGETS = transportk verify_2dk verify_3dk verify_quadraturek verify_plexk verify_cgk verify_curvedk
 
 # Output the library - either static or dynamic
 ifeq ($(PETSC_USE_SHARED_LIBRARIES),0)

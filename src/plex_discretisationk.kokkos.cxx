@@ -4,14 +4,16 @@
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 PetscErrorCode PlexDiscretisation::create_plex_mesh(MPI_Comm comm, const PlexMeshSpec &mesh, PetscBool use_cone, \
-   PetscBool use_closure)
+   PetscBool use_closure, std::vector<PatchMap2D> *patches)
 {
    PetscFunctionBeginUser;
 
    PetscCheck(!dm_, comm, PETSC_ERR_ARG_WRONGSTATE, "create_mesh has already built this backend's mesh");
 
    comm_ = comm;
-   PetscCall(UboltCreatePlexMesh(comm, mesh, use_cone, use_closure, &dm_));
+   PetscCheck(patches || (mesh.refine == 0 && mesh.circles.empty()), comm, PETSC_ERR_SUP, \
+      "mesh refinement and circles are for the DG backend only");
+   PetscCall(UboltCreatePlexMesh(comm, mesh, use_cone, use_closure, patches, &dm_));
    dim_ = mesh.dimension;
    PetscCall(DMPlexGetHeightStratum(dm_, 0, &c_start_, &c_end_));
 

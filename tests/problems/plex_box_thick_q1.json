@@ -1,0 +1,38 @@
+{
+ "_comment": "Pure scattering, 5 mean free paths a cell, on the Q1 basis: what Q1 is for, and slow without -precon_dsa. Pins the interior penalty DSA built by quadrature, on straight cells.",
+ "dimension": 2,
+ "mesh": {
+  "type": "unstructured",
+  "order": 1,
+  "basis": "q1",
+  "n_cells": [
+   16,
+   16
+  ],
+  "lengths": [
+   1.0,
+   1.0
+  ]
+ },
+ "sn_order": 4,
+ "materials": {
+  "n_groups": 1,
+  "materials": [
+   {
+    "id": 0,
+    "name": "a",
+    "Sigma_t": [
+     80.0
+    ],
+    "Sigma_s": [
+     [
+      80.0
+     ]
+    ],
+    "Source": [
+     1.0
+    ]
+   }
+  ]
+ }
+}
